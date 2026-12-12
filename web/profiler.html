@@ -76,9 +76,14 @@
               font-size:11px; color:#d98a5f; font-variant-numeric:tabular-nums;
               border-top:1px solid rgba(217,138,95,0.25); padding-top:4px; }
   #spikelog .who { color:#918e7e; }
-  #spikelog div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* pre: the line's double spaces are its column gaps. */
+  #spikelog div { white-space:pre; overflow:hidden; text-overflow:ellipsis; }
   #spikelog .gcmark { color:#72ba80; }
+  #spikelog .stage { color:#c9b37e; }
+  #spikelog .when { color:#6f6c5f; }
+  #spikelog .mod { color:#d0cdbd; }
   .grow { color:#d98a5f; font-weight:650; }
+  .exc { color:#e06c5f; font-weight:650; }
   #failures { cursor:pointer; }
   #failures:hover { text-decoration:underline; }
   .failhead { padding:8px 0 6px; color:#d98a5f; font-size:12px; }
@@ -110,10 +115,11 @@
   <div id='memstats' class='stats'>
     <span id='gcstat' title='Whether Unity&#39;s garbage collector is enabled for this raid. EFT switches it off on machines with 25 GB or more RAM - the heap then only ever grows until the raid or the collector restarts, and every long-raid curve looks like a leak. Read live: a mod that flips it back on mid-raid (e.g. ArenaMode) shows up on the very next sample.'>GC <b id='gcmode'>-</b> <b id='gc'>-</b>/s</span>
     <span title='Managed heap size right now (GC.GetTotalMemory), its peak since the last reset, and bytes allocated per second, averaged over the last 150 frames - from GC.GetAllocatedBytesForCurrentThread where the runtime supports it; EFT&#39;s Boehm collector reports 0 for that counter, so the rate then comes from per-frame heap-size deltas (&quot;heap delta&quot; suffix): exact while the collector is off, a lower bound while it is on. With the collector off, heap only grows - watch the allocation rate for anomalies, not the slope of the heap number. Roughly 7 MB/s is normal in an Arena deathmatch.'>Heap <b id='heapmb'>-</b> MB (peak <b id='heappeak'>-</b>) · <b id='allocrate'>-</b> MB/s</span>
+    <span id='procstat' title='The whole game process as Windows counts it - memory it has committed, in RAM or the page file, of which the managed heap is only a part - and the RAM the machine can still hand out (Task Manager&#39;s &quot;Available&quot;). Read once a second while measuring. Near 0 GB available RAM the game starts paging and stutters; the export also records how much more memory Windows will still let the game commit.'>Process <b id='procgb'>-</b> · RAM available <b id='ramfree'>-</b></span>
     <span id='headless' class='hot' title='Capture/Headless is on: the profiler measures whether this window is open or not, and Pause cannot stop it. Switch the setting off to end the capture; it writes a final export then.'></span>
     <span id='failures' style='color:#d98a5f' title='Methods Harmony could not wrap - usually a foreign patch already uses a __state of another type. The originals are untouched, but their cost is invisible here. Click to list them; click again to return.'></span>
   </div>
-  <div id='spikelog' title='Frames slower than the configured SpikeThresholdMs, with the top measured contributors of that exact frame and each one&#39;s most expensive method. GC marks a frame in which the garbage collector ran. A spike with no contributor points at the engine, at code this profiler does not measure, or at the GC.'></div>
+  <div id='spikelog' title='Frames slower than the configured SpikeThresholdMs. Each line: the time, the frame time, the part of Unity&#39;s frame that took most of it (a player-loop phase such as Update, or &quot;other&quot;: waiting for the next frame and everything outside the six phases), GC if the garbage collector ran, and the measured mods that took at least 5 ms or a tenth of that frame - the first with its most expensive method. Hover a line for every phase and the top three mods with their methods. &quot;No mod stood out&quot; points at the engine, at code this profiler does not measure, or at the GC.'></div>
 </div>
 <div id='head' class='grid'>
   <span data-sort='name' title='One row per mod assembly. Click a row to expand its most expensive methods.'>Mod</span>
@@ -244,6 +250,8 @@
     el('heappeak').textContent = snap.heapPeakMb.toFixed(0);
     el('allocrate').textContent = snap.allocMbS == null ? 'n/a'
       : snap.allocMbS.toFixed(1) + (snap.allocSource === 'heap-delta' ? ' (heap delta)' : '');
+    el('procgb').textContent = snap.processMb == null ? 'n/a' : (snap.processMb / 1000).toFixed(1) + ' GB';
+    el('ramfree').textContent = snap.ramFreeMb == null ? 'n/a' : (snap.ramFreeMb / 1000).toFixed(1) + ' GB';
     if (snap.lastExport && snap.lastExport !== lastExportShown) {
       lastExportShown = snap.lastExport;
       setStatus(snap.lastExport);
@@ -271,23 +279,53 @@
     for (let i = list.length - 1; i >= 0; i--) {
       const s = list[i];
       const line = document.createElement('div');
-      line.textContent = s.t + '  ' + s.ms.toFixed(0) + ' ms ';
-      if (s.gc) {
-        const mark = document.createElement('span');
-        mark.className = 'gcmark';
-        mark.textContent = 'GC ';
-        line.appendChild(mark);
+      const add = (cls, text) => {
+        const part = document.createElement('span');
+        if (cls) part.className = cls;
+        part.textContent = text;
+        line.appendChild(part);
+      };
+      add('when', s.t + '  ');
+      add(null, s.ms.toFixed(0) + ' ms  ');
+      if (s.st) {
+        let big = 0;
+        for (let k = 1; k < s.st.length; k++) if (s.st[k] > s.st[big]) big = k;
+        add('stage', STAGES[big] + ' ' + s.st[big].toFixed(0) + ' ms  ');
       }
-      const who = document.createElement('span');
-      who.className = 'who';
-      who.textContent = s.top.length
-        ? '— ' + s.top.map(t => t[0] + ' ' + t[1].toFixed(1) + (t[2] ? ' (' + shortName(t[2]) + ')' : '')).join(', ')
-        : s.gc ? '— no measured mod stood out; the garbage collector ran'
-               : '— no measured mod stood out (engine or unmeasured code)';
-      line.appendChild(who);
-      line.title = line.textContent;
+      if (s.gc) add('gcmark', 'GC  ');
+      const floor = Math.min(SPIKE_MIN_MS, s.ms * SPIKE_SHARE);
+      const shown = s.top.filter(t => t[1] >= floor);
+      if (!shown.length) add('who', 'no mod stood out');
+      shown.forEach((t, k) => {
+        if (k > 0) add('who', '  ·  ');
+        add('mod', t[0] + ' ' + formatSpikeMs(t[1]) + ' ms');
+        if (k === 0 && t[2]) add('who', ' ' + lineMethod(t[2]));
+      });
+      line.title = spikeTooltip(s);
       log.appendChild(line);
     }
+  }
+  const STAGES = ['EarlyUpdate', 'FixedUpdate', 'PreUpdate', 'Update', 'PreLateUpdate', 'PostLateUpdate', 'other'];
+  const SPIKE_SHARE = 0.1;
+  const SPIKE_MIN_MS = 5;
+
+  function formatSpikeMs(ms) {
+    return ms >= 10 ? ms.toFixed(0) : ms.toFixed(1);
+  }
+  function lineMethod(name) {
+    const parts = shortName(name).split('.');
+    return parts.length > 2 ? parts.slice(-2).join('.') : parts.join('.');
+  }
+
+  function spikeTooltip(s) {
+    const rows = [s.t + '  ' + s.ms.toFixed(1) + ' ms' + (s.gc ? ', the garbage collector ran' : '')];
+    if (s.st)
+      rows.push(STAGES.map((n, k) => n + ' ' + s.st[k].toFixed(1) + ' ms').join(' · '));
+    if (!s.top.length)
+      rows.push('no measured mod took time in this frame');
+    for (const t of s.top)
+      rows.push(t[0] + ' ' + t[1].toFixed(1) + ' ms' + (t[2] ? ' - ' + t[2] + ' ' + t[3].toFixed(1) + ' ms' : ''));
+    return rows.join('\n');
   }
   function shortName(name) {
     const cut = name.indexOf(' (');
@@ -310,6 +348,19 @@
     + 'A count whose lowest values keep rising is a leak candidate - for example a component left running on every '
     + 'dead player. A population that follows bots or players can climb for a while too; the mark goes away once '
     + 'the count falls back.';
+
+  const EXCEPTION_HINT = 'Measured calls that ended in an exception since the last reset. Their time includes the throw. '
+    + 'One exception passing through several measured methods counts at each of them, and async methods never show '
+    + 'one (the exception goes into their task). An exception nothing up the call chain caught is in LogOutput.log '
+    + 'with its stack trace; one that the calling code catches may not be logged anywhere.';
+  function markExceptions(name, count) {
+    if (!count) return;
+    const mark = document.createElement('span');
+    mark.className = 'exc';
+    mark.textContent = '\u26A0 ';
+    name.insertBefore(mark, name.firstChild);
+    name.title += '\n\n' + count.toLocaleString() + ' measured calls ended in an exception.\n' + EXCEPTION_HINT;
+  }
 
   const VANILLA_HINT = 'EFT (vanilla): a curated set of the game\'s own per-frame methods, not a mod. Includes '
     + 'any mod Harmony patch attached directly to one of these methods - the timer wraps outside every other '
@@ -372,6 +423,7 @@
       } else {
         cell(row, 'name', mod.n);
       }
+      markExceptions(row.lastChild, mod.x);
       cell(row, 'num' + (mod.avg >= 1 ? ' hot' : ''), mod.avg.toFixed(2));
       cell(row, 'num', mod.max.toFixed(2));
       cell(row, 'num', mod.calls.toFixed(1));
@@ -419,6 +471,13 @@
             ? label + '\n\ncounted inside ' + method.nu + '\'s row above - do not add this '
               + 'number to a total, it is already part of ' + method.nu + '\'s elapsed time.'
             : method.g ? method.n + '\n\n' + growthText('Growing', method.g) + '\n\n' + GROWTH_HINT : method.n;
+          if (method.x) {
+            const mark = document.createElement('span');
+            mark.className = 'exc';
+            mark.textContent = '\u26A0 ';
+            name.insertBefore(mark, cat.nextSibling);
+            name.title += '\n\n' + method.x.toLocaleString() + ' measured calls ended in an exception.\n' + EXCEPTION_HINT;
+          }
           line.appendChild(name);
           cell(line, 'num', method.avg.toFixed(3));
           cell(line, 'num', method.max.toFixed(3));

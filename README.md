@@ -4,7 +4,23 @@ In-game profiler for SPT modeled after **Dubs Performance Analyzer** (RimWorld):
 shows live how much CPU time each installed client mod costs per frame — to find the
 culprit behind performance drops without having to disable mods one by one.
 
-![The profiler window over a running game](preview.png)
+![The profiler window over a running game](assets/preview.png)
+
+## Main features
+
+- **One row per mod**: its CPU time per frame (average and peak), calls per frame,
+  share of the frame and total; expand a mod for its most expensive methods.
+- A curated **`EFT (vanilla)`** row times seven of the game's own per-frame methods
+  next to your mods.
+- **Calls that end in an exception** are counted and timed, and a mod whose code
+  keeps throwing is flagged.
+- A **GC & heap** line: whether the garbage collector is on, heap size and peak,
+  allocation rate, the game's memory and the RAM still available.
+- A **spike log** in the web window: every frame slower than a threshold, with the
+  part of the frame and the measured mods that took the time.
+- **CSV export** with a sidecar file (per-mod totals, how often the game stuttered,
+  spikes, patch failures, loaded plugins, machine context), on demand or on a timer,
+  and a **headless capture** that measures without a window for scripted test runs.
 
 ## Usage
 
@@ -17,7 +33,7 @@ culprit behind performance drops without having to disable mods one by one.
   per-mod trend sparklines and a frame history in the header. **Esc** or the toggle key
   closes it. A mouse mode is unnecessary here: while the window has focus it captures
   mouse and keyboard itself; one click into the game returns both.
-- Without the library — or with `UI/PreferWebOverlay = false` — the previous
+- Without the library — or with `UI/PreferWebOverlay = false` — the built-in
   **IMGUI overlay** appears. There, the mouse cursor is left untouched on opening and you
   can keep playing normally. The **"Mouse"** button in its toolbar activates mouse mode:
   cursor free, all game controls blocked (shooting, movement, mouse look), so you can
@@ -30,7 +46,7 @@ culprit behind performance drops without having to disable mods one by one.
   and **Σ ms** (accumulated since activation). Clicking a column header sorts.
   The web window additionally shows **µs/call** (average cost of a single call):
   the profiler measures its own overhead on this machine at every scan (see
-  [Limits](#limits-important-for-interpretation) below), and values within twice
+  [Known limitations](#known-limitations) below), and values within twice
   that calibrated floor — 2 µs until a scan has calibrated — are mostly measurement
   cost; such rows are grayed out, and their ranking is not reliable either. In the
   web window, all column headers, metrics and buttons also explain themselves via
@@ -48,15 +64,28 @@ culprit behind performance drops without having to disable mods one by one.
   It survives closing and reopening the window; only **Reset** clears it. The web
   window shows the exact numbers in a tooltip, the IMGUI overlay prints them on a line
   under the method: `growing: a → b per frame over n measured min`.
-- A second header line in both windows shows the **GC mode, heap size and allocation
-  rate** — see [GC & heap](#gc--heap) below — and amber ticks on the web window's
-  frame graph mark intervals in which a collection ran. A **spike log** records frames
-  slower than
-  `UI/SpikeThresholdMs` (default 30 ms, and at least 1.5× the current average) together
-  with the top measured contributors of that exact frame and, for each one, its own most
-  expensive method in that frame; a green **GC** mark on the line says the garbage
-  collector ran in it — a spike without contributors says whether a collection ran, and
-  otherwise points at the engine or unmeasured code.
+- A **⚠** marker (`!` in the IMGUI overlay) flags a mod and its method whose measured
+  calls ended in an exception since the last Reset. The web window gives the count in
+  a tooltip, the IMGUI overlay on a line under the method. Such a method is listed
+  under its mod even when it is too cheap for the top entries. Its time includes
+  the throw. An exception that nothing up the call chain catches is in `LogOutput.log`
+  with its stack trace; one that the calling code catches may not be logged anywhere. One
+  exception passing through several measured methods counts at each of them, one
+  caught inside a method counts nowhere, and an `async` method never shows one (the
+  compiler stores the exception in its task instead of letting it leave).
+- A second header line in both windows shows the **GC mode, heap size, allocation
+  rate, the game's memory and the RAM still available** — see [GC & heap](#gc--heap) below — and amber ticks on the web window's
+  frame graph mark intervals in which a collection ran. The web window's **spike log**
+  records frames slower than `UI/SpikeThresholdMs` (default 30 ms, and at least 1.5×
+  the current average), one short line each: the time, the frame time, the part of
+  Unity's frame that took most of it (a player-loop phase such as `Update` or
+  `PostLateUpdate`, or `other` — waiting for the next frame and everything outside the
+  six phases), a green **GC** mark if the garbage collector ran, and the measured mods
+  that took at least 5 ms or a tenth of that frame, the first with its most expensive
+  method.
+  "No mod stood out" points at the engine, at unmeasured code or at the collector.
+  Hovering a line shows every phase and the frame's top three measured mods, each
+  with its most expensive method; the export carries the same phases and top mods.
 - **Pause/Resume**: stop measuring, window stays open. **Rescan**: picks up patches
   created later (e.g. at raid start — press it once during the raid!).
   **Reset**: zero the counters. **CSV**: writes the current totals into
@@ -102,12 +131,28 @@ sidecar records them:
   while it is on (a frame in which a collection ran contributes 0). The sidecar names
   the source in `alloc_source`. Only if even the heap size cannot be read do both UIs
   show `n/a` and the sidecar write `alloc_mb_s` as JSON `null`, never a silently wrong `0`.
+- **Process memory and available RAM**, read once a second while measuring: the
+  memory the whole game has committed as Windows counts it — textures, meshes, audio
+  and native code as well as the managed heap, which is only a small part of it —
+  and the RAM the machine can still hand out. Near 0 GB available RAM the game starts
+  paging and stutters. Each export also records how much more memory Windows will let
+  the game commit (`system_commit_available_mb`): near 0, the game's allocations can
+  fail even with RAM to spare, unless Windows grows the page file first. A number
+  Windows does not give shows as `n/a` in the web window and is left out of the
+  IMGUI header.
+
+In Task Manager, the process number is the **Commit size** column on the Details
+tab, not the default Memory column, and the available RAM is **Available** under
+Performance > Memory. The windows count 1 MB as 1,000,000 bytes and 1 GB as
+1000 MB; Task Manager counts in steps of 1024 and so shows slightly smaller numbers.
 
 ## What is measured
 
 1. **Harmony patches**: every prefix/postfix/finalizer method a mod has patched onto the
    game is itself wrapped with a stopwatch via Harmony and attributed to the assembly
-   (= mod).
+   (= mod). The stopwatch stops in a finalizer, so a call that throws is counted and
+   timed as well; the exception then continues exactly as before, stack trace
+   included.
 2. **MonoBehaviours**: `Update`/`FixedUpdate`/`LateUpdate`/`OnGUI` of all components
    defined in mod assemblies.
 3. **Coroutines & async**: `MoveNext` of the compiler-generated state machines from
@@ -158,12 +203,13 @@ export order:
 | `frames` | frames this row has seen. A row added by a later Rescan has seen fewer frames than one instrumented from the start. |
 | `calls`, `total_ms` | cumulative since the last Reset, as in the table. |
 | `ms_per_frame`, `calls_per_frame` | `total_ms`/`calls` divided by this row's own `frames` — not a session-wide total. |
-| `avg_us_per_call` | replaces the old `avg_ms_per_call`, in microseconds. |
+| `avg_us_per_call` | the average cost of one call, in microseconds. |
 | `max_ms_in_frame` | the most expensive single frame for this row since Reset, main thread only. |
 | `off_thread_calls`, `off_thread_ms` | the share of calls and time measured on a thread other than the main thread. |
 | `calls_delta`, `total_ms_delta`, `ms_per_frame_delta`, `calls_per_frame_delta` | since the previous export (see Delta semantics below); empty for rows flagged `new`. |
+| `exceptions`, `exceptions_delta` | calls that ended in an exception, since Reset and since the previous export; the delta is empty for rows flagged `new`. |
 | `flags` | space-separated, see below. |
-| `csv_format` | constant `2`, so a script can recognize the file shape even without the sidecar. |
+| `csv_format` | `3`, so a script can recognize the file shape even without the sidecar. It changes whenever the columns do; files with `2` have no `exceptions` columns. |
 
 ### Flags
 
@@ -175,6 +221,7 @@ export order:
 | `off-thread` | `off_thread_ms` is at least half of `total_ms`. |
 | `multi-target` | `target` lists more than one method; `calls` and `total_ms` are summed over all of them. |
 | `growing` | the growth marker (see [Usage](#usage) above) is currently active for this row: its calls per frame have kept climbing without falling back. Only `Update`/`LateUpdate`/`FixedUpdate` rows can carry it. The sidecar's `growing` list (below) gives the exact from/to per-frame values and how long it has been climbing. |
+| `exceptions` | at least one call ended in an exception since Reset (see the `exceptions` column). |
 | `new` | added since the previous export; the delta columns are empty. |
 | `nested` | this row's time is already counted inside one of two parent rows (currently only the two `EFT (vanilla)` child rows, `EFT.Player.ComplexUpdate` and `EFT.Ballistics.BallisticsCalculator.ManualUpdate` — see [What is measured](#what-is-measured)). A script that sums `total_ms` across all rows must exclude rows flagged `nested`, or the same time is counted twice. |
 
@@ -188,29 +235,71 @@ Alongside the CSV, per export: `format` (2), `profiler` version, `session_id`,
 `export` (time, index, `trigger` — `manual` for the CSV button, `auto` for the
 auto-export timer, `headless-start` / `headless-stop` for the two exports that
 open and close a [headless capture](#headless-capture) — `dir`, the session
-folder, and the csv file), `game` (Unity, EFT, SPT, WebOverlay versions),
-`machine` (CPU, GPU, RAM, resolution, refresh rate, VSync, target FPS),
+folder, the csv file, and `label`, the text of `CSV/ExportLabel` or `null`),
+`game` (Unity, EFT, SPT, WebOverlay versions),
+`machine` (CPU, GPU, RAM, resolution, refresh rate, VSync, target FPS,
+`batchmode` — the game was started with `-batchmode` — and `graphics_null` — it
+renders on no graphics device, as with `-nographics`; a Fika headless host usually
+has both, and its frames are then a server tick rather than a rendered frame),
 `measurement` (frames, seconds, average FPS, active, `headless` — whether a
 headless capture was running — reset/rescan counts,
 instrumented method count, idle row count, patch-failure count, GC collections
 since Reset, `timers_intact` — false when another mod's global Harmony
 `UnpatchAll()` has removed the profiler's own timing patches; the next Rescan
-reinstates them — `frame_start_drain`, see Limits,
+reinstates them — `frame_start_drain`, see [Known limitations](#known-limitations), `stage_marks` (`running`;
+`missing` while the profiler puts its phase marks back into the player loop;
+`no_frame_start` while the marks run but `frame_start_drain` is false, since the
+frame-start hook also starts the first phase; or `gave_up`; see
+[Known limitations](#known-limitations)),
 `overhead_floor_us_per_call` / `overhead_detour_us_per_call`, the same
 calibration numbers as the log line at each scan, `null` if calibration
 failed, and `gc_mode_enabled` / `heap_mb` / `heap_peak_mb_since_reset` /
 `alloc_mb_s` / `alloc_source` — the [GC & heap](#gc--heap) panel's numbers at export
 time, `alloc_source` being `per-thread-counter` or `heap-delta` (a lower bound while
 `gc_mode_enabled` is true), `alloc_mb_s` being `null` instead of `0` only if neither
-source can be read),
+source can be read — and the memory read for the export: `process_private_mb`
+(memory the game has committed), `process_private_peak_mb` (its highest value since
+the game started; a Reset does not touch it), `process_working_set_mb` (the part in
+RAM right now), `system_ram_available_mb`, `system_commit_available_mb` (how much
+more Windows will let the game commit; allocations can fail near 0), `mono_heap_mb` (the managed heap
+including its free blocks, `heap_mb` being the part in use) and `unity_reserved_mb`
+(what Unity's own allocator has reserved), all in MB of 1,000,000 bytes and `null`
+where the source gives nothing),
 `delta` (since export or Reset, frames, seconds, previous file,
-validity), `mods` (one entry per mod, see below), `spikes` (the last 200 entries of the spike log, each with its `gc`
+validity), `frame_times` (how the frame times are spread: `total` since the last
+Reset and `delta` over the delta's frames, each with `frames`, `p50_ms`, `p95_ms`,
+`p99_ms`, `max_ms` and `over_33ms` / `over_50ms` / `over_100ms` — the number of
+frames that took more than 33, 50 or 100 ms; see below), `mods` (one entry per mod, see below), `spikes` (the last 200 entries of the spike log, each with its `gc`
 flag and its top contributors — every contributor also carries its own most
 expensive `method` and `method_ms` in that frame; the web window shows the
-latest 20), `growing` (one entry per row currently marked, with `mod`,
-`method`, `from_per_frame`, `to_per_frame` and `measured_minutes`), and
-`patch_failures` (mod, method and reason for every method Harmony could not
-wrap). `game.eft` is the client build as the executable reports it.
+latest 20; `time` is the clock time as the window shows it, `time_iso` the same
+with date and milliseconds, to find the spike in `LogOutput.log`; `stages` splits
+the spike's `frame_ms` by Unity player-loop phase: `early_update_ms`,
+`fixed_update_ms`, `pre_update_ms`, `update_ms`, `pre_late_update_ms`,
+`post_late_update_ms` and `other_ms`, the rest of the frame time; `null` when the
+profiler could not time every phase of that frame, see
+[Known limitations](#known-limitations)), `growing` (one
+entry per row currently marked, with `mod`, `method`, `from_per_frame`,
+`to_per_frame` and `measured_minutes`), `patch_failures` (mod, method and reason
+for every method Harmony could not wrap), `transpilers` (every transpiler and IL
+manipulator of a profiled mod, with `mod`, `patch`, `target` and `kind` — code no
+row can time, see [Known limitations](#known-limitations)),
+`shared_targets` (every method that more than one profiled mod patches, with
+`target` and the `mods` — mod names as in the table, where a helper DLL a mod loads
+on its own counts as a mod of its own), `plugins` (`guid`, `name` and `version` of
+every plugin that loaded) and `settings_changed` (this profiler's own settings that
+differ from their defaults, with `section`, `key` and `value` as in the settings
+file). `transpilers` and `shared_targets` come from the last scan and are `null`
+until a scan has looked at the Harmony patches — never while
+`Profiling/HarmonyPatches` is off. `game.eft` is the client build as the executable reports it.
+
+`frame_times` counts the same frames as `avg_fps`: a frame in which the profiler
+scanned or exported is left out, so `frames` can be a few lower than the delta's.
+The percentiles come from steps of 0.5 ms up to 100 ms and of 10 ms up to 2 s, so
+below 100 ms they are exact to about half a millisecond; `max_ms` and the `over_`
+counts are exact. A loading screen measured during a headless capture counts as
+well; one frame of a raid load can take several seconds and then sets `max_ms`.
+With no frames, the percentiles and `max_ms` are `null`.
 
 `mods` is the CSV added up per mod, by the CSV's own rules, so a per-mod number
 does not need the CSV at all. It has one entry for every mod that has rows in
@@ -221,7 +310,9 @@ rows flagged `nested` are left out, their time is already inside another row),
 `ms_per_frame` and `calls_per_frame` (since the last Reset, the sum of the mod's
 rows in those columns), and `calls_delta`, `total_ms_delta`,
 `ms_per_frame_delta`, `calls_per_frame_delta` (since the previous export, over
-the rows that have a delta; `null` when none of the mod's rows has one). The
+the rows that have a delta; `null` when none of the mod's rows has one), and
+`exceptions` / `exceptions_delta` (calls that ended in an exception, the same
+two ways). The
 window's own averages and peaks are not in it: they cover the last 150 frames
 only and would not match an interval of any other length.
 
@@ -313,11 +404,14 @@ For a script reading it:
   closing the game. Quitting with the capture still running writes no final
   export.
 
-## Limits (important for interpretation)
+## Known limitations
 
 - **Transpilers** run only once, at patch time; their runtime cost lives inside the
-  original method and cannot be attributed.
-- **Indirect costs are now only partly captured.** A mod that spawns more bots or
+  original method and cannot be attributed. The export's sidecar names them
+  (`transpilers`: mod, transpiler and the method it changes), and each scan that
+  finds any logs how many there are. Where one changes a method of the `EFT (vanilla)`
+  rows, that mod's code is counted in the vanilla row.
+- **Indirect costs are only partly captured.** A mod that spawns more bots or
   generates more loot causes load in the game engine (AI, world tick, GC), not in its
   own code — the `EFT (vanilla)` rows (see [What is measured](#what-is-measured)) give
   a partial answer for bot AI and world-tick load, and [GC & heap](#gc--heap) gives one
@@ -328,8 +422,8 @@ For a script reading it:
 - **A blocking GC still lengthens whichever sample happens to be running** when it
   fires — which method's stopwatch absorbs the pause is essentially random, so an
   occasional max outlier can be the GC misattributed to an unrelated method, not that
-  method's own cost. [GC & heap](#gc--heap) now shows the collector's mode, the heap
-  size and the allocation rate, and the web window's amber frame-graph ticks still mark
+  method's own cost. [GC & heap](#gc--heap) shows the collector's mode, the heap
+  size and the allocation rate, and the web window's amber frame-graph ticks mark
   exactly which intervals had a collection — but the profiler still cannot say which
   specific measured sample absorbed a given pause.
 - **The calibration floor is a per-call lower bound, not a per-frame budget.** It is
@@ -355,13 +449,28 @@ For a script reading it:
 - **Off-thread work** (async continuations, worker threads) is counted separately
   per row — `off_thread_calls` and `off_thread_ms` in the CSV export — and excluded
   from `max_ms_in_frame`, so a worker-thread call that runs for several seconds
-  across many frames no longer looks like a single frame's stall.
+  across many frames does not look like a single frame's stall.
 - **Spike contributors** are matched to their frame by collecting the measurements at
   the very start of each frame, from a hook in Unity's player loop. If another mod
   resets the player loop so that the hook cannot stay, the profiler collects in its own
   Update instead and says so in the log, and the export sidecar reports
   `frame_start_drain` as false. Code that runs before the profiler in a frame can then
-  be named one frame late.
+  be named one frame late, and spikes carry no stages.
+- **Spike stages** come from marks the profiler puts at the start and the end of each
+  of Unity's player-loop phases. `fixed_update_ms` adds up all physics steps of the
+  frame and is 0 when none ran. `other_ms` is the frame time no phase covers: Unity's
+  Initialization and its wait for the previous frame (frame limiter, VSync), and any
+  system that sits before a start mark or after an end mark. Time the CPU spends
+  waiting for the graphics card lands in the phase that waits, usually
+  `post_late_update_ms`; there is no separate GPU figure. A spike has `stages: null`
+  when a phase did not run between its marks in that frame — the first frame after
+  measuring starts, or a frame in which the marks were missing — and in every frame
+  while `frame_start_drain` is false (`stage_marks` then reads `no_frame_start`, or
+  `missing` / `gave_up` if the marks are gone as well). If
+  another mod keeps resetting the player loop the profiler stops putting the marks
+  back, logs it once, and `stage_marks` reads `gave_up`. The marks cost a fixed amount per frame, not per
+  call; the log line at each scan gives its managed part in µs, and it is not part of
+  the per-call calibration numbers.
 - **One-time lifecycle methods** (Awake/Start/OnEnable/OnDestroy) are not captured —
   a mod's loading and raid-start spikes stay invisible.
 - The **instrumentation persists until the game is restarted**: even with the window
@@ -378,7 +487,19 @@ For a script reading it:
 - Very small patch methods may have been inlined by the JIT — the detour is then
   never reached, so they show up with 0 calls, not a low time. The CSV export flags
   such a row `idle`, or `maybe-inlined` when a sibling patch on the same original
-  method does have calls (see [CSV export](#csv-export) above).
+  method does have calls (see [CSV export](#csv-export) above). A method that throws
+  on every call is not among them: its calls are counted, and flagged `exceptions`.
+- **Exceptions** are counted where they leave a measured method, so the number is
+  what another mod's patch on the same method left of it: one that swallows the
+  exception hides it, one that replaces it is counted with the replacement. A
+  patch of another mod that throws before the profiler's own timer starts makes
+  that call invisible. To count them, every measured method catches an exception
+  that leaves it and passes it on unchanged, stack trace included — which makes a
+  call that throws a little slower while the profiler is installed (on the machine it
+  was measured on, about a microsecond per measured method the exception passes), and
+  that extra time lands in the row of the measured method that called it. Calls that
+  do not throw pay only a few nanoseconds more for this; the calibration line in the
+  log gives the figure for your machine.
 - Every measured call carries a small fixed cost, and how large it is depends on the
   machine it runs on. At every scan the profiler measures it for itself instead of
   assuming a number: the **floor** (the share of that cost landing inside the measured
@@ -426,11 +547,13 @@ In the order the F12 menu shows them:
 | Option | Default | Meaning |
 |---|---|---|
 | `General/ToggleOverlay` | F11 | Opens and closes the profiler. |
+| `Diagnostics/LogInputState` | off | Advanced: writes one log line whenever the profiler's view of the foreground window or its muting of the game's input changes. Only useful when reporting a mouse or keyboard problem. |
 | `UI/PreferWebOverlay` | on | Use the web window when the library is installed. Read once at startup. |
 | `UI/RefreshInterval` | 0.5 s | Seconds between table refreshes. |
 | `UI/TopMethodsPerMod` | 15 | How many methods an expanded mod row lists. |
 | `UI/SpikeThresholdMs` | 30 ms | Frames slower than this enter the spike log; 0 disables it. |
 | `CSV/AutoExportIntervalSeconds` | 0 s (off) | Writes a CSV export on its own every this many seconds of measuring (closed or paused time does not count, except during a headless capture), into the same folder as the CSV button; values below 10 count as 10. |
+| `CSV/ExportLabel` | empty | Free text written into every export's sidecar as `export.label`, for example "without mod X", to tell runs apart later. |
 | `Capture/Headless` | off | Advanced, only shown with the menu's advanced settings: measures without the window until switched off again — see [Headless capture](#headless-capture). Always off when the game starts. |
 | `Profiling/HarmonyPatches` | on | Measure the Harmony patches other mods applied. |
 | `Profiling/MonoBehaviours` | on | Measure mod `Update`/`FixedUpdate`/`LateUpdate`/`OnGUI`. |
@@ -469,6 +592,14 @@ building the plugin — always give the path:
 
 ```
 dotnet test tests/ModProfiler.Tests
+```
+
+A second test project pins the behaviour of the Harmony library the game ships
+that the profiler's timers rely on. It runs on .NET Framework and references
+`BepInEx/core/0Harmony.dll` of the SPT installation the checkout sits in:
+
+```
+dotnet test tests/HarmonySemantics.Tests
 ```
 
 A successful build copies the DLL to `..\..\BepInEx\plugins\maschine-ModProfiler\` and

@@ -43,6 +43,8 @@ namespace ModProfiler.Profiling
         internal static readonly List<ModStats> Mods = new List<ModStats>();
 
         internal static readonly float[] FrameMsWindow = new float[WindowSize];
+        internal static readonly FrameTimeHistogram FrameTimes = new FrameTimeHistogram();
+        private static readonly double[] StageMs = new double[StageTimes.Count + 1];
         internal static int Cursor;
         internal static int FramesObserved;
         internal static bool GcModeEnabled;
@@ -63,14 +65,13 @@ namespace ModProfiler.Profiling
         {
             __state = Active ? Stopwatch.GetTimestamp() : 0L;
         }
-
-        internal static void TimerPostfix(long __state, MethodBase __originalMethod)
+        internal static void TimerFinalizer(long __state, MethodBase __originalMethod, Exception __exception)
         {
             if (__state == 0L)
                 return;
             long elapsed = Stopwatch.GetTimestamp() - __state;
             if (StatsByMethod.TryGetValue(__originalMethod, out MethodStats stats))
-                stats.Record(elapsed, Environment.CurrentManagedThreadId == MainThreadId);
+                stats.Record(elapsed, Environment.CurrentManagedThreadId == MainThreadId, __exception != null);
         }
         internal static void SetActive(bool on)
         {
@@ -114,9 +115,10 @@ namespace ModProfiler.Profiling
         }
         private static int lastGcCount;
         internal static bool SkipNextFlush;
-
-        internal static void FlushFrame(float frameMs)
+        internal static void FlushFrame(float frameMs, bool frameStart = false)
         {
+            bool stagesValid = StageClock.Times.Collect(frameMs, MsPerTick, StageMs, pendingFixedSteps) && frameStart;
+
             int gc = GcCount();
             bool gcRan = gc != lastGcCount;
             lastGcCount = gc;
@@ -125,6 +127,7 @@ namespace ModProfiler.Profiling
             HeapMb = GC.GetTotalMemory(false) / 1_000_000.0;
             if (HeapMb > HeapPeakMb)
                 HeapPeakMb = HeapMb;
+            MemorySource.Tick();
             long allocNow = GcHeapSource.SampleBytes();
             long deltaBytes = Math.Max(0L, allocNow - lastAllocBytes);
             lastAllocBytes = allocNow;
@@ -175,6 +178,7 @@ namespace ModProfiler.Profiling
             TotalFixedSteps += pendingFixedSteps;
             pendingFixedSteps = 0;
             MeasuredSeconds += frameMs / 1000.0;
+            FrameTimes.Record(frameMs);
 
             double windowSeconds = Sum(FrameMsWindow, FramesObserved) / 1000.0;
             if (windowSeconds > 0.0)
@@ -189,7 +193,7 @@ namespace ModProfiler.Profiling
             float threshold = Plugin.SpikeThresholdMs.Value;
             if (threshold > 0f && FramesObserved >= 30
                 && frameMs >= threshold && frameMs >= AverageFrameMs() * 1.5f)
-                CaptureSpike(slot, frameMs, gcRan);
+                CaptureSpike(slot, frameMs, gcRan, stagesValid);
         }
         internal const double GrowthSampleSeconds = 20.0;
 
@@ -231,11 +235,13 @@ namespace ModProfiler.Profiling
         internal sealed class SpikeEntry
         {
             internal string Time;
+            internal DateTime When;
             internal long Frame;
             internal double Seconds;
             internal float FrameMs;
             internal bool Gc;
             internal List<SpikeContributor> Top;
+            internal double[] Stages;
         }
 
         internal sealed class SpikeContributor
@@ -247,7 +253,7 @@ namespace ModProfiler.Profiling
         }
         internal static readonly List<SpikeEntry> Spikes = new List<SpikeEntry>();
 
-        private static void CaptureSpike(int slot, float frameMs, bool gcRan)
+        private static void CaptureSpike(int slot, float frameMs, bool gcRan, bool stagesValid)
         {
             var mods = new List<ModStats>();
             for (int i = 0; i < Mods.Count; i++)
@@ -272,14 +278,17 @@ namespace ModProfiler.Profiling
                 });
             }
 
+            DateTime now = DateTime.Now;
             Spikes.Add(new SpikeEntry
             {
-                Time = DateTime.Now.ToString("HH:mm:ss"),
+                Time = now.ToString("HH:mm:ss"),
+                When = now,
                 Frame = TotalFrames,
                 Seconds = MeasuredSeconds,
                 FrameMs = frameMs,
                 Gc = gcRan,
                 Top = contributors,
+                Stages = stagesValid ? (double[])StageMs.Clone() : null,
             });
             if (Spikes.Count > MaxSpikes)
                 Spikes.RemoveAt(0);
@@ -301,6 +310,7 @@ namespace ModProfiler.Profiling
                     + "the next export starts over (reset_count goes up, its delta is since the reset)");
             ResetWindows();
             Spikes.Clear();
+            FrameTimes.Reset();
             for (int i = 0; i < Mods.Count; i++)
                 Mods[i].ResetTotals();
             TotalFrames = 0L;

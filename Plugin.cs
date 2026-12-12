@@ -14,7 +14,7 @@ namespace ModProfiler
     {
         public const string PluginGuid = "com.maschine.ModProfiler";
         public const string PluginName = "maschine-ModProfiler";
-        public const string PluginVersion = "1.4.0";
+        public const string PluginVersion = "1.5.0";
 
         internal static ManualLogSource Log;
 
@@ -31,12 +31,15 @@ namespace ModProfiler
         internal static ConfigEntry<float> SpikeThresholdMs;
         internal static ConfigEntry<float> AutoExportIntervalSeconds;
         internal static ConfigEntry<bool> CaptureHeadless;
+        internal static ConfigEntry<string> ExportLabel;
+        internal static ConfigFile Settings;
 
         private void Awake()
         {
             Log = Logger;
             ProfilerCore.MainThreadId = Environment.CurrentManagedThreadId;
             GcHeapSource.Validate();
+            MemorySource.Validate();
             ToggleKey = Config.Bind("General", "ToggleOverlay", new KeyboardShortcut(KeyCode.F11),
                 Tagged("Profiler Hotkey", 10,
                     "Opens/closes the profiler overlay. The first activation instruments all mod code, " +
@@ -72,6 +75,11 @@ namespace ModProfiler
                     "except while a headless capture is measuring. " +
                     "0 turns it off; values below 10 count as 10.",
                     new AcceptableValueRange<float>(0f, 3600f)));
+
+            ExportLabel = Config.Bind("CSV", "ExportLabel", "",
+                Tagged("Export Label", 5,
+                    "Free text written into every export's sidecar as export.label - for example " +
+                    "'without mod X' - to tell runs apart later. Empty writes none."));
             CaptureHeadless = Config.Bind("Capture", "Headless", false,
                 Advanced("Headless Capture", 10,
                     "Measures without the profiler window, until this is switched off again - for automated " +
@@ -105,6 +113,8 @@ namespace ModProfiler
                 Tagged("Include SPT Core Plugins", 10,
                     "Also profile the SPT core plugins (BepInEx/plugins/spt). Turning this off only affects " +
                     "methods that have not been instrumented yet; a restart removes existing instrumentation."));
+
+            Settings = Config;
 
             GameInputBlocker.Apply();
             gameObject.AddComponent<ProfilerWindow>();

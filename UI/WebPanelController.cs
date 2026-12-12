@@ -272,7 +272,7 @@ namespace ModProfiler.UI
             methodScratch.Sort((a, b) => b.WindowAvgMs(frames).CompareTo(a.WindowAvgMs(frames)));
             int n = Math.Min(Plugin.TopMethodsPerMod.Value, methodScratch.Count);
             for (int i = n; i < methodScratch.Count; i++)
-                if (methodScratch[i].Growth != null && methodScratch[i].Growth.Growing)
+                if ((methodScratch[i].Growth != null && methodScratch[i].Growth.Growing) || methodScratch[i].TotalExceptions > 0)
                     methodScratch[n++] = methodScratch[i];
 
             reply.Length = 0;
@@ -297,6 +297,8 @@ namespace ModProfiler.UI
                     reply.Append(",\"g\":");
                     AppendGrowth(reply, m.Growth);
                 }
+                if (m.TotalExceptions > 0)
+                    reply.Append(",\"x\":").Append(m.TotalExceptions.ToString(CultureInfo.InvariantCulture));
                 reply.Append('}');
             }
             reply.Append(']');
@@ -335,6 +337,8 @@ namespace ModProfiler.UI
                     ? ProfilerCore.AllocMbS.ToString("F2", CultureInfo.InvariantCulture)
                     : "null")
                 .Append(",\"allocSource\":\"").Append(GcHeapSource.SourceName).Append('"')
+                .Append(",\"processMb\":").Append(NumberOrNull(MemorySource.Process.PrivateMb))
+                .Append(",\"ramFreeMb\":").Append(NumberOrNull(MemorySource.Process.RamAvailableMb))
                 .Append(",\"measuredFrames\":").Append(ProfilerCore.TotalFrames)
                 .Append(",\"measuredSeconds\":").Append(ProfilerCore.MeasuredSeconds.ToString("F1", CultureInfo.InvariantCulture))
                 .Append(",\"lastExport\":");
@@ -354,7 +358,23 @@ namespace ModProfiler.UI
                 json.Append("{\"t\":\"").Append(spike.Time).Append("\",\"ms\":")
                     .Append(spike.FrameMs.ToString("F1", CultureInfo.InvariantCulture))
                     .Append(",\"gc\":").Append(spike.Gc ? "true" : "false")
-                    .Append(",\"top\":[");
+                    .Append(",\"st\":");
+                if (spike.Stages == null)
+                {
+                    json.Append("null");
+                }
+                else
+                {
+                    json.Append('[');
+                    for (int s = 0; s < spike.Stages.Length; s++)
+                    {
+                        if (s > 0)
+                            json.Append(',');
+                        json.Append(spike.Stages[s].ToString("F1", CultureInfo.InvariantCulture));
+                    }
+                    json.Append(']');
+                }
+                json.Append(",\"top\":[");
                 for (int k = 0; k < spike.Top.Count; k++)
                 {
                     ProfilerCore.SpikeContributor top = spike.Top[k];
@@ -399,6 +419,9 @@ namespace ModProfiler.UI
                 }
                 if (anyGrowth)
                     json.Append(']');
+                long exceptions = mod.TotalExceptions();
+                if (exceptions > 0L)
+                    json.Append(",\"x\":").Append(exceptions.ToString(CultureInfo.InvariantCulture));
                 json.Append('}');
             }
 
@@ -417,6 +440,13 @@ namespace ModProfiler.UI
         private static void AppendJsonString(StringBuilder sb, string value)
         {
             JsonBuilder.AppendString(sb, value);
+        }
+
+        private static string NumberOrNull(double value)
+        {
+            return double.IsNaN(value) || double.IsInfinity(value)
+                ? "null"
+                : value.ToString("F1", CultureInfo.InvariantCulture);
         }
     }
 }

@@ -1,6 +1,89 @@
 # Changelog
 
-## [Unreleased]
+## [1.5.0]
+
+### Forge version notes
+
+- The profiler now also counts calls that end in an exception. A mod whose code
+  throws over and over used to look idle in the table; it is now measured and
+  flagged with a ⚠ marker (`!` in the IMGUI overlay). The web window gives the count
+  in a tooltip, the IMGUI overlay on a line under the method.
+- New setting `CSV/ExportLabel`: a short text such as "without mod X" that every
+  export carries, so you can tell your test runs apart later.
+- The export now also lists your loaded plugins with their versions, so a bug
+  report needs nothing else to say which mods were running.
+- The GC & heap line now also shows how much memory the whole game uses and how
+  much RAM your PC has left. The heap shown so far is only a small part of the
+  game's memory. Every export also records how much more memory Windows will let
+  the game take; when that runs low, the game can no longer get memory.
+- Every export now says how often the game stuttered: how many frames took longer
+  than 33, 50 and 100 ms, the longest frame, and the frame time that 50, 95 and
+  99 percent of the frames stayed under, both since the last Reset and since the
+  previous export.
+- Each spike now also says which part of the frame took the time: the web window
+  names the slowest part of Unity's frame (for example `Update`) right after the
+  frame time, and the export lists all of them. A spike where no mod stands out
+  then still shows whether the time went into game logic, physics or rendering.
+- The spike log is easier to read: each line only names mods that took at least
+  5 ms or a tenth of the frame, and only the first one with its method. Hover a
+  line for the full list; the export carries the same.
+- The CSV has two new columns, `exceptions` and `exceptions_delta`, before `flags`
+  (`csv_format` is now 3). Scripts that read the CSV should look columns up by
+  name, not by position.
+- The `EFT (vanilla)` rows now also include other mods' finalizers on those
+  methods, so compare them with numbers from earlier versions with care.
+
+### Added
+
+- Per-row exception counts: the CSV has new `exceptions` and `exceptions_delta`
+  columns and an `exceptions` flag, the sidecar's `mods` entries carry
+  `exceptions` and `exceptions_delta`, and both windows mark affected mods and
+  methods. A throwing method is listed under its mod even when it is too cheap
+  for the top entries.
+- The calibration log line also says how much of the per-call cost comes from
+  counting exceptions.
+- Sidecar: `transpilers` (every transpiler and IL manipulator of a profiled mod,
+  with the method it changes) and `shared_targets` (methods several profiled mods
+  patch), both from the last scan of Harmony patches; `plugins` (GUID, name,
+  version); `settings_changed` (this profiler's settings that differ from their
+  defaults); `export.label`; `machine.batchmode` and `machine.graphics_null`;
+  `spikes[].time_iso` (date and milliseconds). A scan that finds transpilers or
+  shared methods logs how many.
+- `CSV/ExportLabel` setting.
+- Process and machine memory: both windows show the game's committed memory and
+  the available RAM, read once a second; the sidecar's `measurement` adds
+  `process_private_mb`, `process_private_peak_mb`, `process_working_set_mb`,
+  `system_ram_available_mb`, `system_commit_available_mb`, `mono_heap_mb` and
+  `unity_reserved_mb`. One log line at startup gives all of them.
+- Sidecar `frame_times` with `total` (since Reset) and `delta` (since the previous
+  export): `frames`, `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`, `over_33ms`,
+  `over_50ms`, `over_100ms`.
+- Spike stages: `spikes[].stages` in the sidecar splits each spike's frame time by
+  Unity player-loop phase (`early_update_ms`, `fixed_update_ms`, `pre_update_ms`,
+  `update_ms`, `pre_late_update_ms`, `post_late_update_ms`, `other_ms`), or is
+  `null` when not every phase was timed (always while `frame_start_drain` is
+  false); `measurement.stage_marks` says whether the phase marks are in place. The
+  scan logs what the marks cost per frame.
+- All sidecar additions are additive; the sidecar `format` stays 2.
+- A test project that pins the Harmony behaviour the timers rely on
+  (`tests/HarmonySemantics.Tests`).
+
+### Changed
+
+- The web window's spike line shows the time, the frame time, the largest
+  player-loop phase, the GC mark and only the mods with at least 5 ms or 10 % of
+  the frame time, the first with its method shortened to class and method; its
+  tooltip lists every phase and all top contributors with their full method names.
+- The timers stop in a Harmony finalizer instead of a postfix, so calls that
+  throw are counted and timed. Their time includes the throw. While the profiler
+  is installed a throwing call is a little slower (on the test machine about a
+  microsecond per measured method the exception passes, in the calling method's
+  row); another mod's patch that swallows or replaces the exception decides what is
+  counted, and a call that another mod's patch makes throw before the profiler's
+  timer starts is not seen. README, Known limitations, has the details.
+- `csv_format` is now 3: the two exception columns come before `flags`.
+- The `EFT (vanilla)` rows now also include other mods' finalizers on those
+  methods, so their numbers are not directly comparable with earlier versions.
 
 ## [1.4.0]
 

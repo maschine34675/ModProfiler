@@ -26,6 +26,7 @@ namespace ModProfiler.UI
             internal string Name;
             internal string Growth;
             internal string NestedUnder;
+            internal long Exceptions;
             internal string Category;
             internal double AvgMs;
             internal double MaxMs;
@@ -42,6 +43,7 @@ namespace ModProfiler.UI
             internal double Percent;
             internal double TotalMs;
             internal bool Growing;
+            internal long Exceptions;
             internal List<MethodRow> Methods = new List<MethodRow>();
         }
 
@@ -80,6 +82,7 @@ namespace ModProfiler.UI
         private void Update()
         {
             FrameClock.OnUpdate();
+            StageClock.Check();
             if (!WebPanelController.OwnsHotkey && Hotkey.IsPressed(Plugin.ToggleKey.Value))
                 Toggle();
             HeadlessCapture.Poll();
@@ -102,6 +105,7 @@ namespace ModProfiler.UI
         private void FixedUpdate()
         {
             ProfilerCore.CountFixedStep();
+            StageClock.FixedStepRan();
         }
         private void SetStatus(string text)
         {
@@ -207,6 +211,7 @@ namespace ModProfiler.UI
                 foreach (MethodStats m in mod.Methods)
                     if (m.Growth != null && m.Growth.Growing)
                         row.Growing = true;
+                row.Exceptions = mod.TotalExceptions();
 
                 if (_expanded.Contains(mod))
                 {
@@ -217,6 +222,7 @@ namespace ModProfiler.UI
                         {
                             Name = m.DisplayName,
                             NestedUnder = m.NestedUnder,
+                            Exceptions = m.TotalExceptions,
                             Growth = m.Growth != null && m.Growth.Growing
                                 ? $"            growing: {m.Growth.From:F1} → {m.Growth.To:F1} per frame over " +
                                   $"{Math.Max(0.0, (ProfilerCore.MeasuredSeconds - m.Growth.SinceSeconds) / 60.0):F0} measured min" +
@@ -232,7 +238,7 @@ namespace ModProfiler.UI
                     methods.Sort((a, b) => b.AvgMs.CompareTo(a.AvgMs));
                     int n = Math.Min(Plugin.TopMethodsPerMod.Value, methods.Count);
                     for (int i = n; i < methods.Count; i++)
-                        if (methods[i].Growth != null)
+                        if (methods[i].Growth != null || methods[i].Exceptions > 0)
                             methods[n++] = methods[i];
                     row.Methods = methods.GetRange(0, n);
                 }
@@ -257,7 +263,16 @@ namespace ModProfiler.UI
                 (GcHeapSource.Available
                     ? $", alloc {ProfilerCore.AllocMbS:F1} MB/s" + (GcHeapSource.PerThreadCounter ? "" : " (heap delta)")
                     : ", alloc rate n/a") +
+                ProcessText() +
                 (ProfilerCore.CaptureHeld ? "  |  headless capture running (Capture/Headless)" : "");
+        }
+        private static string ProcessText()
+        {
+            ProcessMemory.Reading memory = MemorySource.Process;
+            string text = double.IsNaN(memory.PrivateMb) ? "" : $"process {memory.PrivateMb / 1000.0:F1} GB";
+            if (!double.IsNaN(memory.RamAvailableMb))
+                text += (text.Length > 0 ? ", " : "") + $"RAM available {memory.RamAvailableMb / 1000.0:F1} GB";
+            return text.Length > 0 ? "  |  " + text : "";
         }
 
         private void SortRows()
@@ -385,7 +400,8 @@ namespace ModProfiler.UI
             bool expanded = _expanded.Contains(row.Mod);
 
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button((expanded ? "▼ " : "▶ ") + (row.Growing ? "▲ " : "") + row.Mod.Name, _rowStyle, GUILayout.Width(NameWidth)))
+            if (GUILayout.Button((expanded ? "▼ " : "▶ ") + (row.Growing ? "▲ " : "") + (row.Exceptions > 0 ? "! " : "") + row.Mod.Name,
+                    _rowStyle, GUILayout.Width(NameWidth)))
             {
                 if (expanded)
                     _expanded.Remove(row.Mod);
@@ -407,7 +423,7 @@ namespace ModProfiler.UI
             {
                 MethodRow m = row.Methods[i];
                 GUILayout.BeginHorizontal();
-                string prefix = m.NestedUnder != null ? "↳ " : (m.Growth != null ? "▲ " : "");
+                string prefix = (m.NestedUnder != null ? "↳ " : (m.Growth != null ? "▲ " : "")) + (m.Exceptions > 0 ? "! " : "");
                 GUILayout.Label("      [" + m.Category[0] + "] " + prefix + m.Name, _methodStyle, GUILayout.Width(NameWidth));
                 GUILayout.Label(m.AvgMs.ToString("F3"), _methodNumStyle, GUILayout.Width(NumWidth));
                 GUILayout.Label(m.MaxMs.ToString("F3"), _methodNumStyle, GUILayout.Width(NumWidth));
@@ -417,6 +433,9 @@ namespace ModProfiler.UI
                 GUILayout.EndHorizontal();
                 if (m.Growth != null)
                     GUILayout.Label(m.Growth, _methodStyle);
+                if (m.Exceptions > 0)
+                    GUILayout.Label($"            {m.Exceptions:N0} measured calls ended in an exception since the last reset" +
+                                    " - their time includes the throw; LogOutput.log has the ones nothing caught", _methodStyle);
                 if (m.NestedUnder != null)
                     GUILayout.Label($"            counted inside {m.NestedUnder}'s row above - not additional time", _methodStyle);
             }

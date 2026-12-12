@@ -28,7 +28,8 @@ namespace ModProfiler.Profiling
             try
             {
                 if (ProfilerCore.Active)
-                    ProfilerCore.FlushFrame(Time.unscaledDeltaTime * 1000f);
+                    ProfilerCore.FlushFrame(Time.unscaledDeltaTime * 1000f, true);
+                StageClock.OnFrameStart();
             }
             catch (Exception e)
             {

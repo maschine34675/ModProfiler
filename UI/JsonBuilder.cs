@@ -79,6 +79,12 @@ namespace ModProfiler.UI
             AppendNumber(sb, value, decimals);
             return this;
         }
+        internal JsonBuilder Item(string value)
+        {
+            Separate();
+            AppendString(sb, value);
+            return this;
+        }
         internal JsonBuilder ValueOrNull(string name, double value, int decimals)
         {
             Key(name);

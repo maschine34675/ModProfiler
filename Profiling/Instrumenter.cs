@@ -22,6 +22,7 @@ namespace ModProfiler.Profiling
         private static readonly Dictionary<Assembly, ModStats> ModsByAssembly = new Dictionary<Assembly, ModStats>();
 
         private static readonly string[] UnityFrameMethods = { "Update", "FixedUpdate", "LateUpdate", "OnGUI" };
+        internal static PatchAudit Audit;
 
         private const BindingFlags DeclaredInstance =
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
@@ -47,7 +48,7 @@ namespace ModProfiler.Profiling
                 int before = stats.Count;
 
                 int repaired = rescan ? RepairLostTimers(stats) : 0;
-
+                Audit = null;
                 if (Plugin.ProfileHarmonyPatches.Value)
                     ScanHarmonyPatches(stats);
                 if (Plugin.ProfileMonoBehaviours.Value || Plugin.ProfileCoroutines.Value)
@@ -58,6 +59,7 @@ namespace ModProfiler.Profiling
                 ProfilerCore.StatsByMethod = stats;
                 ProfilerCore.Instrumented = true;
                 Calibration.Run(_harmony);
+                StageClock.LogCost();
 
                 int added = stats.Count - before;
                 Plugin.Log.LogInfo(
@@ -192,6 +194,9 @@ namespace ModProfiler.Profiling
                 return;
             }
 
+            var audit = new PatchAudit(
+                patch => ModsByAssembly.TryGetValue(patch.DeclaringType.Assembly, out ModStats owner) ? owner.Name : null,
+                TargetName);
             foreach (MethodBase original in originals)
             {
                 Patches info;
@@ -203,7 +208,15 @@ namespace ModProfiler.Profiling
                 CollectPatches(info.Prefixes, "prefix", original, stats);
                 CollectPatches(info.Postfixes, "postfix", original, stats);
                 CollectPatches(info.Finalizers, "finalizer", original, stats);
+                audit.Add(original, info);
             }
+            audit.Finish();
+            Audit = audit;
+            if (audit.Rewrites.Count > 0 || audit.SharedTargets.Count > 0)
+                Plugin.Log.LogInfo(
+                    $"{audit.Rewrites.Count} transpilers or IL manipulators from {audit.RewritingMods()} mods change " +
+                    $"code no row can time, and {audit.SharedTargets.Count} methods are patched by more than one mod - " +
+                    "both are listed in the export sidecar");
         }
 
         private static void CollectPatches(ReadOnlyCollection<Patch> patches, string kind,
@@ -532,7 +545,7 @@ namespace ModProfiler.Profiling
                     {
                         priority = Priority.First
                     },
-                    postfix: new HarmonyMethod(AccessTools.Method(typeof(ProfilerCore), nameof(ProfilerCore.TimerPostfix)))
+                    finalizer: new HarmonyMethod(AccessTools.Method(typeof(ProfilerCore), nameof(ProfilerCore.TimerFinalizer)))
                     {
                         priority = Priority.Last
                     });

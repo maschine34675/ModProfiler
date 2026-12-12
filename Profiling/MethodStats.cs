@@ -19,6 +19,7 @@ namespace ModProfiler.Profiling
         private long _pendingMainCalls;
         private long _pendingOffTicks;
         private long _pendingOffCalls;
+        private long _pendingExceptions;
 
         internal readonly long[] TicksWindow = new long[ProfilerCore.WindowSize];
         internal readonly long[] CallsWindow = new long[ProfilerCore.WindowSize];
@@ -27,9 +28,11 @@ namespace ModProfiler.Profiling
         internal long TotalCalls;
         internal long OffThreadTicks;
         internal long OffThreadCalls;
+        internal long TotalExceptions;
         internal long MaxMainFrameTicks;
         internal long ExportTicks;
         internal long ExportCalls;
+        internal long ExportExceptions;
         internal int SeenAtExport;
         internal readonly GrowthTracker Growth;
         internal long GrowthCalls;
@@ -49,7 +52,7 @@ namespace ModProfiler.Profiling
                 Growth = new GrowthTracker();
         }
 
-        internal void Record(long ticks, bool mainThread)
+        internal void Record(long ticks, bool mainThread, bool threw)
         {
             if (mainThread)
             {
@@ -61,6 +64,8 @@ namespace ModProfiler.Profiling
                 Interlocked.Add(ref _pendingOffTicks, ticks);
                 Interlocked.Increment(ref _pendingOffCalls);
             }
+            if (threw)
+                Interlocked.Increment(ref _pendingExceptions);
         }
 
         internal void FlushFrame(int slot, out long ticks, out long calls)
@@ -82,6 +87,7 @@ namespace ModProfiler.Profiling
 
         private void Drain(out long mainTicks, out long mainCalls, out long offTicks, out long offCalls)
         {
+            TotalExceptions += Interlocked.Exchange(ref _pendingExceptions, 0L);
             mainTicks = Interlocked.Exchange(ref _pendingMainTicks, 0L);
             mainCalls = Interlocked.Exchange(ref _pendingMainCalls, 0L);
             offTicks = Interlocked.Exchange(ref _pendingOffTicks, 0L);
@@ -103,6 +109,7 @@ namespace ModProfiler.Profiling
             Interlocked.Exchange(ref _pendingMainCalls, 0L);
             Interlocked.Exchange(ref _pendingOffTicks, 0L);
             Interlocked.Exchange(ref _pendingOffCalls, 0L);
+            Interlocked.Exchange(ref _pendingExceptions, 0L);
         }
 
         internal void ResetWindow()
@@ -118,10 +125,12 @@ namespace ModProfiler.Profiling
             TotalCalls = 0L;
             OffThreadTicks = 0L;
             OffThreadCalls = 0L;
+            TotalExceptions = 0L;
             MaxMainFrameTicks = 0L;
             FramesAtCreation = 0L;
             ExportTicks = 0L;
             ExportCalls = 0L;
+            ExportExceptions = 0L;
             Growth?.Reset();
             GrowthCalls = 0L;
             GrowthPrimed = false;

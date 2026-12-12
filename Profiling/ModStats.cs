@@ -21,6 +21,14 @@ namespace ModProfiler.Profiling
             Name = name;
             Assembly = assembly;
         }
+        internal long TotalExceptions()
+        {
+            long sum = 0L;
+            for (int i = 0; i < Methods.Count; i++)
+                if (Methods[i].NestedUnder == null)
+                    sum += Methods[i].TotalExceptions;
+            return sum;
+        }
 
         internal void FlushFrame(int slot)
         {
