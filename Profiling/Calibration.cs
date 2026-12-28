@@ -13,6 +13,12 @@ namespace ModProfiler.Profiling
         private const int Calls = 30000;
         private const int Rounds = 3;
 
+#if SPT50
+        private const MethodImplOptions Compiled = MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization;
+#else
+        private const MethodImplOptions Compiled = MethodImplOptions.NoInlining;
+#endif
+
         private static bool patched;
         private static bool failed;
         private static bool twinUsable;
@@ -25,23 +31,49 @@ namespace ModProfiler.Profiling
         internal static double DetourUs = double.NaN;
         internal static double FinalizerExtraNs = double.NaN;
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(Compiled)]
         private static void Probe()
         {
             probeCounter++;
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(Compiled)]
         private static void Baseline()
         {
             probeCounter++;
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(Compiled)]
         private static void Twin()
         {
             probeCounter++;
         }
+
+#if SPT50
+        internal static bool On => on;
+        internal static MethodStats Lookup;
+        internal static void Record(long elapsed, long selfTicks, bool mainThread, bool threw, long bytes, long selfBytes)
+        {
+            if (mainThread)
+            {
+                recordedTicks += elapsed;
+                recordedSelf += selfTicks;
+                recordedCalls++;
+                recordedBytes += bytes;
+                recordedBytes += selfBytes;
+                if (threw)
+                    probeCounter++;
+            }
+        }
+
+        private static long recordedSelf;
+        private static long recordedBytes;
+
+        private static void Patch()
+        {
+            Timers.ApplyProbe(AccessTools.Method(typeof(Calibration), nameof(Probe)));
+        }
+#else
         private static void TwinPostfix(long __state, MethodBase __originalMethod)
         {
             if (__state == 0L)
@@ -76,7 +108,31 @@ namespace ModProfiler.Profiling
                 Interlocked.Increment(ref recordedCalls);
             }
         }
+
+        private static void Patch(Harmony harmony)
+        {
+            harmony.Patch(AccessTools.Method(typeof(Calibration), nameof(Probe)),
+                prefix: new HarmonyMethod(AccessTools.Method(typeof(Calibration), nameof(ProbePrefix))) { priority = Priority.First },
+                finalizer: new HarmonyMethod(AccessTools.Method(typeof(Calibration), nameof(ProbeFinalizer))) { priority = Priority.Last });
+            try
+            {
+                harmony.Patch(AccessTools.Method(typeof(Calibration), nameof(Twin)),
+                    prefix: new HarmonyMethod(AccessTools.Method(typeof(Calibration), nameof(ProbePrefix))) { priority = Priority.First },
+                    postfix: new HarmonyMethod(AccessTools.Method(typeof(Calibration), nameof(TwinPostfix))) { priority = Priority.Last });
+                twinUsable = true;
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogDebug("calibration: the postfix twin could not be patched: " + e.Message);
+            }
+        }
+#endif
+#if SPT50
+        [MethodImpl(Compiled)]
+        internal static void Run()
+#else
         internal static void Run(Harmony harmony)
+#endif
         {
             if (failed)
                 return;
@@ -84,20 +140,11 @@ namespace ModProfiler.Profiling
             {
                 if (!patched)
                 {
-                    harmony.Patch(AccessTools.Method(typeof(Calibration), nameof(Probe)),
-                        prefix: new HarmonyMethod(AccessTools.Method(typeof(Calibration), nameof(ProbePrefix))) { priority = Priority.First },
-                        finalizer: new HarmonyMethod(AccessTools.Method(typeof(Calibration), nameof(ProbeFinalizer))) { priority = Priority.Last });
-                    try
-                    {
-                        harmony.Patch(AccessTools.Method(typeof(Calibration), nameof(Twin)),
-                            prefix: new HarmonyMethod(AccessTools.Method(typeof(Calibration), nameof(ProbePrefix))) { priority = Priority.First },
-                            postfix: new HarmonyMethod(AccessTools.Method(typeof(Calibration), nameof(TwinPostfix))) { priority = Priority.Last });
-                        twinUsable = true;
-                    }
-                    catch (Exception e)
-                    {
-                        Plugin.Log.LogDebug("calibration: the postfix twin could not be patched: " + e.Message);
-                    }
+#if SPT50
+                    Patch();
+#else
+                    Patch(harmony);
+#endif
                     patched = true;
                 }
 
@@ -147,7 +194,7 @@ namespace ModProfiler.Profiling
                 Plugin.Log.LogInfo($"measurement cost on this machine: at least {FloorUs:F3} µs of every measured call " +
                                    $"lands inside its value, {DetourUs:F3} µs per call in total" +
                                    (twinUsable ? $" ({FinalizerExtraNs:F1} ns of it for counting exceptions)" : ""));
-#if TIMER_BENCHMARK
+#if TIMER_BENCHMARK && !SPT50
                 TimerBenchmark.Run(harmony);
 #endif
             }

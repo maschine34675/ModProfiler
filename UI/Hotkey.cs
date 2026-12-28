@@ -1,4 +1,8 @@
+#if SPT50
+using BepInEx.Unity.IL2CPP.Configuration;
+#else
 using BepInEx.Configuration;
+#endif
 using UnityEngine;
 
 namespace ModProfiler.UI

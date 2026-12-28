@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.LowLevel;
 using UnityEngine.PlayerLoop;
@@ -8,12 +7,7 @@ namespace ModProfiler.Profiling
 {
     internal static class FrameClock
     {
-        private struct ModProfilerFrameStart
-        {
-        }
-
         private const int MaxInstalls = 5;
-        private static readonly PlayerLoopSystem.UpdateFunction Callback = OnFrameStart;
 
         private static bool ranSinceUpdate;
         private static int installs;
@@ -62,7 +56,7 @@ namespace ModProfiler.Profiling
             try
             {
                 PlayerLoopSystem root = PlayerLoop.GetCurrentPlayerLoop();
-                if (Contains(root))
+                if (LoopMarks.Contains(root, typeof(LoopMarks.ModProfilerFrameStart)))
                 {
                     if (++presentButSilent >= 3)
                     {
@@ -83,7 +77,7 @@ namespace ModProfiler.Profiling
                     return;
                 }
 
-                if (!InsertFirst(ref root, typeof(EarlyUpdate)))
+                if (!LoopMarks.Insert(ref root, typeof(EarlyUpdate), typeof(LoopMarks.ModProfilerFrameStart), OnFrameStart, false))
                 {
                     gaveUp = true;
                     Plugin.Log.LogWarning("no EarlyUpdate phase in Unity's player loop - measurements are drained in Update instead");
@@ -100,40 +94,6 @@ namespace ModProfiler.Profiling
                 Plugin.Log.LogWarning("could not insert the frame-start drain into Unity's player loop (" + e.Message +
                                       ") - measurements are drained in Update instead");
             }
-        }
-
-        private static bool Contains(PlayerLoopSystem system)
-        {
-            if (system.type == typeof(ModProfilerFrameStart))
-                return true;
-            if (system.subSystemList == null)
-                return false;
-            foreach (PlayerLoopSystem sub in system.subSystemList)
-                if (Contains(sub))
-                    return true;
-            return false;
-        }
-
-        private static bool InsertFirst(ref PlayerLoopSystem root, Type phase)
-        {
-            if (root.subSystemList == null)
-                return false;
-            for (int i = 0; i < root.subSystemList.Length; i++)
-            {
-                if (root.subSystemList[i].type != phase)
-                    continue;
-                PlayerLoopSystem target = root.subSystemList[i];
-                var list = new List<PlayerLoopSystem>(target.subSystemList ?? new PlayerLoopSystem[0]);
-                list.Insert(0, new PlayerLoopSystem
-                {
-                    type = typeof(ModProfilerFrameStart),
-                    updateDelegate = Callback,
-                });
-                target.subSystemList = list.ToArray();
-                root.subSystemList[i] = target;
-                return true;
-            }
-            return false;
         }
     }
 }

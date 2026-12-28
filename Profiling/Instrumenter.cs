@@ -6,8 +6,6 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using BepInEx;
-using BepInEx.Bootstrap;
-using Comfort.Common;
 using HarmonyLib;
 using UnityEngine;
 
@@ -15,13 +13,13 @@ namespace ModProfiler.Profiling
 {
     internal static class Instrumenter
     {
-        internal const string TimerOwnerId = Plugin.PluginGuid + ".timing";
-
-        private static Harmony _harmony;
         private static readonly HashSet<MethodBase> Patched = new HashSet<MethodBase>();
         private static readonly Dictionary<Assembly, ModStats> ModsByAssembly = new Dictionary<Assembly, ModStats>();
+        private static readonly HashSet<MethodBase> RebuildPending = new HashSet<MethodBase>();
 
-        private static readonly string[] UnityFrameMethods = { "Update", "FixedUpdate", "LateUpdate", "OnGUI" };
+        private static readonly List<MethodInfo> NoMethods = new List<MethodInfo>();
+        private static readonly HashSet<MethodInfo> DelegateScratch = new HashSet<MethodInfo>();
+        private static bool _delegatesFailed;
         internal static PatchAudit Audit;
 
         private const BindingFlags DeclaredInstance =
@@ -33,8 +31,11 @@ namespace ModProfiler.Profiling
             long scanStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                if (_harmony == null)
-                    _harmony = new Harmony(TimerOwnerId);
+                Timers.BeginScan();
+                RebuildPending.Clear();
+                ProfilerCore.NotMeasurable.Clear();
+                ProfilerCore.NotMeasurableCount = 0;
+                NotMeasurableSeen.Clear();
 
                 bool rescan = ProfilerCore.Instrumented;
                 if (rescan)
@@ -48,30 +49,48 @@ namespace ModProfiler.Profiling
                 int before = stats.Count;
 
                 int repaired = rescan ? RepairLostTimers(stats) : 0;
+                long prepared = System.Diagnostics.Stopwatch.GetTimestamp();
                 Audit = null;
                 if (Plugin.ProfileHarmonyPatches.Value)
                     ScanHarmonyPatches(stats);
+                long patchesDone = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (Plugin.ProfileMonoBehaviours.Value || Plugin.ProfileCoroutines.Value)
                     ScanTypes(stats);
+                long typesDone = System.Diagnostics.Stopwatch.GetTimestamp();
+                int delegates = Plugin.ProfileDelegates.Value ? ScanDelegates(stats) : 0;
+                long delegatesDone = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (Plugin.ProfileVanilla.Value)
                     InstrumentVanilla(stats);
+                long vanillaDone = System.Diagnostics.Stopwatch.GetTimestamp();
+
+                Timers.Rebuild(RebuildPending);
+                long rebuilt = System.Diagnostics.Stopwatch.GetTimestamp();
 
                 ProfilerCore.StatsByMethod = stats;
                 ProfilerCore.Instrumented = true;
-                Calibration.Run(_harmony);
+                Timers.Calibrate();
                 StageClock.LogCost();
 
                 int added = stats.Count - before;
                 Plugin.Log.LogInfo(
                     $"instrumented {stats.Count} methods across {ProfilerCore.Mods.Count} mods " +
                     $"(+{added} new, {ProfilerCore.PatchFailures} failures" +
+                    (ProfilerCore.NotMeasurableCount > 0 ? $", {ProfilerCore.NotMeasurableCount} not measurable" : "") +
                     (repaired > 0 ? $", {repaired} timers reinstated" : "") + ") in " +
                     ((System.Diagnostics.Stopwatch.GetTimestamp() - scanStarted) * ProfilerCore.MsPerTick / 1000.0)
                         .ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " s");
+                Plugin.Log.LogDebug(
+                    $"scan steps in ms: mods {(prepared - scanStarted) * ProfilerCore.MsPerTick:F0}, " +
+                    $"patches {(patchesDone - prepared) * ProfilerCore.MsPerTick:F0}, " +
+                    $"components {(typesDone - patchesDone) * ProfilerCore.MsPerTick:F0}, " +
+                    $"delegates {(delegatesDone - typesDone) * ProfilerCore.MsPerTick:F0} ({delegates} of mods), " +
+                    $"game methods {(vanillaDone - delegatesDone) * ProfilerCore.MsPerTick:F0}, " +
+                    $"wrappers {(rebuilt - vanillaDone) * ProfilerCore.MsPerTick:F0}");
                 return added;
             }
             finally
             {
+                Timers.EndScan();
                 ProfilerCore.Active = wasActive;
                 ProfilerCore.SkipNextFlush = true;
             }
@@ -81,7 +100,7 @@ namespace ModProfiler.Profiling
             try
             {
                 Patches info = Harmony.GetPatchInfo(method);
-                return info != null && info.Owners.Contains(TimerOwnerId);
+                return info != null && info.Owners.Contains(Timers.OwnerId);
             }
             catch
             {
@@ -115,6 +134,8 @@ namespace ModProfiler.Profiling
                 if (ApplyTimer(pair.Key, out string reason))
                 {
                     Patched.Add(pair.Key);
+                    if (pair.Value.Targets != null)
+                        RebuildPending.UnionWith(pair.Value.Targets);
                     repaired++;
                 }
                 else
@@ -135,7 +156,7 @@ namespace ModProfiler.Profiling
         {
             Assembly self = typeof(Instrumenter).Assembly;
 
-            foreach (PluginInfo info in Chainloader.PluginInfos.Values)
+            foreach (PluginInfo info in Platform.Plugins)
             {
                 object instance = info.Instance;
                 if (instance == null)
@@ -147,18 +168,28 @@ namespace ModProfiler.Profiling
                     continue;
                 AddMod(asm, info.Metadata.Name);
             }
-            foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (Assembly asm in PluginAssemblies())
             {
-                if (asm.IsDynamic || asm == self || ModsByAssembly.ContainsKey(asm))
-                    continue;
-                string location = SafeLocation(asm);
-                if (string.IsNullOrEmpty(location) ||
-                    !location.StartsWith(BepInEx.Paths.PluginPath, StringComparison.OrdinalIgnoreCase))
+                if (ModsByAssembly.ContainsKey(asm))
                     continue;
                 if (!Plugin.IncludeSptPlugins.Value && IsSptAssembly(asm))
                     continue;
                 AddMod(asm, asm.GetName().Name);
             }
+        }
+        internal static List<Assembly> PluginAssemblies()
+        {
+            var found = new List<Assembly>();
+            foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (asm.IsDynamic || asm == typeof(Instrumenter).Assembly)
+                    continue;
+                string location = SafeLocation(asm);
+                if (!string.IsNullOrEmpty(location) &&
+                    location.StartsWith(BepInEx.Paths.PluginPath, StringComparison.OrdinalIgnoreCase))
+                    found.Add(asm);
+            }
+            return found;
         }
 
         private static void AddMod(Assembly asm, string name)
@@ -178,7 +209,7 @@ namespace ModProfiler.Profiling
         {
             string location = SafeLocation(asm);
             return location != null &&
-                   location.IndexOf(@"\plugins\spt\", StringComparison.OrdinalIgnoreCase) >= 0;
+                   location.IndexOf(Platform.SptPluginFolder, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static void ScanHarmonyPatches(Dictionary<MethodBase, MethodStats> stats)
@@ -252,56 +283,132 @@ namespace ModProfiler.Profiling
         {
             foreach (KeyValuePair<Assembly, ModStats> pair in ModsByAssembly)
             {
-                Type[] types;
-                try
-                {
-                    types = pair.Key.GetTypes();
-                }
-                catch (ReflectionTypeLoadException e)
-                {
-                    types = e.Types.Where(t => t != null).ToArray();
-                }
-                catch
-                {
-                    continue;
-                }
-
-                foreach (Type type in types)
+                foreach (Type type in TypesOf(pair.Key))
                 {
                     try { ScanType(type, pair.Value, stats); }
                     catch { /* single broken type must not abort the scan */ }
                 }
             }
         }
+        internal static Type[] TypesOf(Assembly assembly)
+        {
+            try
+            {
+                return assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException e)
+            {
+                return e.Types.Where(t => t != null).ToArray();
+            }
+            catch
+            {
+                return Type.EmptyTypes;
+            }
+        }
+        internal static List<MethodInfo> UnityMessagesOf(Type type)
+        {
+            if (type.IsInterface || type.ContainsGenericParameters || !typeof(MonoBehaviour).IsAssignableFrom(type))
+                return NoMethods;
+            var found = new List<MethodInfo>();
+            foreach (MethodInfo method in type.GetMethods(DeclaredInstance))
+                if (MethodShape.IsUnityMessage(method))
+                    found.Add(method);
+            return found;
+        }
+        internal static MethodInfo StateMachineStepOf(Type type)
+        {
+            return type.IsInterface || type.ContainsGenericParameters || !IsCompilerStateMachine(type)
+                ? null
+                : type.GetMethod("MoveNext", DeclaredInstance, null, Type.EmptyTypes, null);
+        }
 
         private static void ScanType(Type type, ModStats mod, Dictionary<MethodBase, MethodStats> stats)
         {
-            if (type.IsInterface || type.ContainsGenericParameters)
+            if (type.ContainsGenericParameters)
+            {
+                NoteGenericType(type, mod);
                 return;
-
-            if (Plugin.ProfileMonoBehaviours.Value && typeof(MonoBehaviour).IsAssignableFrom(type))
-            {
-                foreach (string name in UnityFrameMethods)
-                {
-                    MethodInfo method = type.GetMethod(name, DeclaredInstance, null, Type.EmptyTypes, null);
-                    if (method != null)
-                        Instrument(method, $"{type.Name}.{name}", "Unity", name, null, mod, stats);
-                }
             }
 
-            if (Plugin.ProfileCoroutines.Value && IsCompilerStateMachine(type))
+            if (Plugin.ProfileMonoBehaviours.Value)
             {
-                MethodInfo method = type.GetMethod("MoveNext", DeclaredInstance, null, Type.EmptyTypes, null);
+                foreach (MethodInfo method in UnityMessagesOf(type))
+                    Instrument(method, $"{type.Name}.{method.Name}", "Unity", method.Name, null, mod, stats);
+            }
+
+            if (Plugin.ProfileCoroutines.Value)
+            {
+                MethodInfo method = StateMachineStepOf(type);
                 if (method != null)
+                    Instrument(method, StateMachineName(type), "Coroutine", "MoveNext", null, mod, stats);
+            }
+        }
+
+        private const string GenericReason = "generic code, which Harmony cannot patch reliably";
+        private static void NoteGenericType(Type type, ModStats mod)
+        {
+            if (type.IsInterface)
+                return;
+            if (Plugin.ProfileMonoBehaviours.Value && typeof(MonoBehaviour).IsAssignableFrom(type))
+                foreach (MethodInfo method in type.GetMethods(DeclaredInstance))
+                    if (!method.IsAbstract && MethodShape.IsUnityMessage(method))
+                        NoteNotMeasurable(mod, $"{type.Name}.{method.Name}", GenericReason);
+            if (Plugin.ProfileCoroutines.Value && IsCompilerStateMachine(type)
+                && type.GetMethod("MoveNext", DeclaredInstance, null, Type.EmptyTypes, null) != null)
+                NoteNotMeasurable(mod, StateMachineName(type), GenericReason);
+        }
+
+        private static readonly HashSet<(string, string)> NotMeasurableSeen = new HashSet<(string, string)>();
+
+        private static void NoteNotMeasurable(ModStats mod, string displayName, string reason)
+        {
+            if (!NotMeasurableSeen.Add((mod.Name, displayName)))
+                return;
+            ProfilerCore.NotMeasurableCount++;
+            List<ProfilerCore.PatchFailure> list = ProfilerCore.NotMeasurable;
+            if (list.Count < ProfilerCore.MaxPatchFailureDetails)
+                list.Add(new ProfilerCore.PatchFailure { Mod = mod.Name, Method = displayName, Reason = reason });
+        }
+        private static int ScanDelegates(Dictionary<MethodBase, MethodStats> stats)
+        {
+            DelegateScratch.Clear();
+            try
+            {
+                GameDelegates.Collect(DelegateScratch);
+            }
+            catch (Exception e)
+            {
+                if (!_delegatesFailed)
+                    Plugin.Log.LogWarning("could not list the delegates mods handed to the game - they are not "
+                        + "measured: " + e.Message);
+                _delegatesFailed = true;
+            }
+
+            int ofMods = 0;
+            foreach (MethodInfo method in DelegateScratch)
+            {
+                Type type = method.DeclaringType;
+                if (type == null || !ModsByAssembly.TryGetValue(type.Assembly, out ModStats mod))
+                    continue;
+                ofMods++;
+                try
                 {
-                    Type ownerType = type.DeclaringType;
-                    while (ownerType != null && ownerType.Name.StartsWith("<", StringComparison.Ordinal))
-                        ownerType = ownerType.DeclaringType;
-                    string owner = ownerType != null ? ownerType.Name + "." : "";
-                    Instrument(method, $"{owner}{PrettyStateMachineName(type.Name)} (coroutine/async)",
-                        "Coroutine", "MoveNext", null, mod, stats);
+                    Instrument(method, MethodShape.DelegateName(method), "Delegate", "Delegate", null, mod, stats);
+                }
+                catch (Exception)
+                {
                 }
             }
+            DelegateScratch.Clear();
+            return ofMods;
+        }
+        private static string StateMachineName(Type type)
+        {
+            Type ownerType = type.DeclaringType;
+            while (ownerType != null && ownerType.Name.StartsWith("<", StringComparison.Ordinal))
+                ownerType = ownerType.DeclaringType;
+            string owner = ownerType != null ? ownerType.Name + "." : "";
+            return $"{owner}{PrettyStateMachineName(type.Name)} (coroutine/async)";
         }
         private static bool IsCompilerStateMachine(Type type)
         {
@@ -324,54 +431,10 @@ namespace ModProfiler.Profiling
             string tail = inner.Substring(innerGt + 1);
             return tail.Length > 0 ? head + "." + tail : head;
         }
-        private readonly struct VanillaEntryPoint
-        {
-            internal readonly string TypeName;
-            internal readonly string MethodName;
-            internal readonly Type[] Parameters;
-            internal readonly string Kind;
-            internal readonly string NestedUnder;
-
-            internal VanillaEntryPoint(string typeName, string methodName, Type[] parameters, string kind, string nestedUnder)
-            {
-                TypeName = typeName;
-                MethodName = methodName;
-                Parameters = parameters;
-                Kind = kind;
-                NestedUnder = nestedUnder;
-            }
-        }
-        private const string GameWorldType = "EFT.GameWorld";
-        private const string DoWorldTickMethod = "DoWorldTick";
-        private const string DoOtherWorldTickMethod = "DoOtherWorldTick";
-
-        private const string DoWorldTickDisplayName = GameWorldType + "." + DoWorldTickMethod;
-        private const string DoOtherWorldTickDisplayName = GameWorldType + "." + DoOtherWorldTickMethod;
-
-        private static readonly VanillaEntryPoint[] CuratedVanillaEntryPoints =
-        {
-            new VanillaEntryPoint(GameWorldType, DoWorldTickMethod,
-                new[] { typeof(float) }, "WorldTick", null),
-            new VanillaEntryPoint(GameWorldType, DoOtherWorldTickMethod,
-                new[] { typeof(float) }, "WorldTick", null),
-            new VanillaEntryPoint("AICoreController", "Update",
-                Type.EmptyTypes, "BotAI-Goals", null),
-            new VanillaEntryPoint("EFT.BotOwner", "UpdateManual",
-                Type.EmptyTypes, "BotAI-Mechanics", null),
-            new VanillaEntryPoint("EFT.UI.InteractionButtonsContainer", "Update",
-                Type.EmptyTypes, "UI", null),
-            new VanillaEntryPoint("EFT.Player", "ComplexUpdate",
-                new[] { typeof(EFT.EUpdateQueue), typeof(float) }, "PlayerUpdate",
-                DoWorldTickDisplayName + " or " + DoOtherWorldTickDisplayName),
-            new VanillaEntryPoint("EFT.Ballistics.BallisticsCalculator", "ManualUpdate",
-                new[] { typeof(float) }, "Ballistics",
-                DoWorldTickDisplayName),
-        };
         internal static ModStats VanillaMod;
         private static double _vanillaRaidSeenAt = -1.0;
         private static int _vanillaRaidWorldId;
         private static bool _vanillaCoverageChecked;
-        private static bool _updateQueueLogged;
         private const double VanillaCoverageSeconds = 60.0;
         private static void InstrumentVanilla(Dictionary<MethodBase, MethodStats> stats)
         {
@@ -384,7 +447,7 @@ namespace ModProfiler.Profiling
                 ProfilerCore.Mods.Add(VanillaMod);
             }
 
-            foreach (VanillaEntryPoint e in CuratedVanillaEntryPoints)
+            foreach (VanillaEntryPoint e in VanillaMethods.EntryPoints)
             {
                 Type type = AccessTools.TypeByName(e.TypeName);
                 MethodBase target = type != null
@@ -433,34 +496,11 @@ namespace ModProfiler.Profiling
                 }
             }
         }
-        private static void LogVanillaUpdateQueueOnce(EFT.GameWorld gameWorld)
-        {
-            if (_updateQueueLogged)
-                return;
-            _updateQueueLogged = true;
-            try
-            {
-                Plugin.Log.LogDebug($"GameWorld.UpdateQueue = {gameWorld.UpdateQueue} "
-                    + "(determines whether DoWorldTick runs in Update or FixedUpdate this raid)");
-            }
-            catch
-            {
-            }
-        }
-        private static EFT.GameWorld RaidWorld()
-        {
-            if (!Singleton<EFT.GameWorld>.Instantiated)
-                return null;
-            EFT.GameWorld world = Singleton<EFT.GameWorld>.Instance;
-            if (!(world is EFT.ClientGameWorld) || world is HideoutGameWorld || world is NarrateGameWorld)
-                return null;
-            return world.MainPlayer != null ? world : null;
-        }
         internal static void CheckVanillaCoverageIfDue()
         {
             if (_vanillaCoverageChecked || VanillaMod == null)
                 return;
-            EFT.GameWorld world = RaidWorld();
+            EFT.GameWorld world = VanillaMethods.RaidWorld();
             if (world == null)
             {
                 _vanillaRaidSeenAt = -1.0;
@@ -472,7 +512,7 @@ namespace ModProfiler.Profiling
             {
                 _vanillaRaidWorldId = worldId;
                 _vanillaRaidSeenAt = ProfilerCore.MeasuredSeconds;
-                LogVanillaUpdateQueueOnce(world);
+                VanillaMethods.LogUpdateQueueOnce(world);
                 return;
             }
             if (ProfilerCore.MeasuredSeconds - _vanillaRaidSeenAt < VanillaCoverageSeconds)
@@ -494,6 +534,7 @@ namespace ModProfiler.Profiling
                 if (original != null && known.Targets != null && !known.Targets.Contains(original))
                 {
                     known.Targets.Add(original);
+                    RebuildPending.Add(original);
                     if (known.Kind.IndexOf(kind, StringComparison.Ordinal) < 0)
                         known.Kind = known.Kind + "+" + kind;
                     known.DisplayName = HarmonyDisplayName(target, known.Kind, known.Targets);
@@ -502,8 +543,14 @@ namespace ModProfiler.Profiling
             }
             if (Patched.Contains(target))
                 return;
-            if (target.IsAbstract || target.IsGenericMethod || target.ContainsGenericParameters)
+            if (target.IsAbstract)
                 return;
+            if (target.IsGenericMethod || target.ContainsGenericParameters
+                || (target.DeclaringType != null && target.DeclaringType.IsGenericType))
+            {
+                NoteNotMeasurable(mod, displayName, GenericReason);
+                return;
+            }
 
             if (!ApplyTimer(target, out string reason))
             {
@@ -517,13 +564,23 @@ namespace ModProfiler.Profiling
             Patched.Add(target);
             var methodStats = new MethodStats(target, displayName, category, kind, mod, nestedUnder);
             if (original != null)
+            {
                 methodStats.Targets = new List<MethodBase> { original };
+                RebuildPending.Add(original);
+            }
+            Timers.Bind(target, methodStats);
             mod.Methods.Add(methodStats);
             stats[target] = methodStats;
         }
 
         private static void RecordFailure(ModStats mod, string displayName, string reason)
         {
+            foreach (ProfilerCore.PatchFailure known in ProfilerCore.PatchFailureDetails)
+                if (known.Mod == mod.Name && known.Method == displayName)
+                {
+                    known.Reason = reason;
+                    return;
+                }
             ProfilerCore.PatchFailures++;
             if (ProfilerCore.PatchFailureDetails.Count < ProfilerCore.MaxPatchFailureDetails)
                 ProfilerCore.PatchFailureDetails.Add(new ProfilerCore.PatchFailure
@@ -540,15 +597,7 @@ namespace ModProfiler.Profiling
             {
                 if (target.GetMethodBody() == null)
                     return false;
-                _harmony.Patch(target,
-                    prefix: new HarmonyMethod(AccessTools.Method(typeof(ProfilerCore), nameof(ProfilerCore.TimerPrefix)))
-                    {
-                        priority = Priority.First
-                    },
-                    finalizer: new HarmonyMethod(AccessTools.Method(typeof(ProfilerCore), nameof(ProfilerCore.TimerFinalizer)))
-                    {
-                        priority = Priority.Last
-                    });
+                Timers.Apply(target);
                 return true;
             }
             catch (Exception e)
@@ -561,6 +610,9 @@ namespace ModProfiler.Profiling
                     reason = reason.Substring(0, 200) + "...";
                 if (reason.Length == 0)
                     reason = cause.GetType().Name;
+                if (MethodShape.EndsInsideHandler(target))
+                    reason = "its code ends inside a catch or finally block (an endless loop around a try), "
+                        + "which Harmony cannot wrap";
                 return false;
             }
         }

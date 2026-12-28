@@ -1,13 +1,22 @@
 using System;
 using System.Runtime.CompilerServices;
+#if SPT50
+using BepInEx.Unity.IL2CPP.Configuration;
+#else
 using BepInEx.Configuration;
+#endif
+using ModProfiler.Profiling;
 
 namespace ModProfiler.UI
 {
     internal static class WebOverlayGate
     {
         public const string LibraryGuid = "com.anvil.weboverlay";
+#if SPT50
+        public static readonly Version MinimumVersion = new Version(1, 15, 0);
+#else
         public static readonly Version MinimumVersion = new Version(1, 8, 8);
+#endif
 
         private static bool? loaded;
         private static Version foundVersion;
@@ -20,9 +29,9 @@ namespace ModProfiler.UI
             {
                 if (loaded == null)
                 {
-                    loaded = BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(LibraryGuid, out BepInEx.PluginInfo info);
+                    loaded = Platform.TryGetPlugin(LibraryGuid, out BepInEx.PluginInfo info);
                     if (loaded.Value)
-                        foundVersion = info.Metadata.Version;
+                        foundVersion = Platform.VersionOf(info);
                 }
                 return loaded.Value;
             }
@@ -106,6 +115,11 @@ namespace ModProfiler.UI
         {
             (overlay as WebOverlay.IWebOverlay)?.PumpEvents();
         }
+
+#if SPT50
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static bool CanShow() => WebOverlay.WebOverlayPlugin.IsDisplayModeSupported;
+#endif
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static void Post(string channel, string payload)
         {

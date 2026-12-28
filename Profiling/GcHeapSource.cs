@@ -41,6 +41,19 @@ namespace ModProfiler.Profiling
                 }
             }
         }
+        internal static long UsedBytes() => GC.GetTotalMemory(false);
+        internal static int Collections()
+        {
+            int count = 0;
+            for (int g = 0; g <= GC.MaxGeneration; g++)
+                count += GC.CollectionCount(g);
+            return count;
+        }
+        internal static bool ModHeapIsSeparate => false;
+        internal static long ModUsedBytes() => 0L;
+        internal static int ModCollections() => 0;
+        internal static int ModCollections(int generation) => 0;
+        internal static long ModAllocatedBytes() => 0L;
         internal static long SampleBytes()
         {
             return PerThreadCounter ? GC.GetAllocatedBytesForCurrentThread() : GC.GetTotalMemory(false);

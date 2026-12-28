@@ -27,12 +27,14 @@ namespace ModProfiler.Profiling
             catch (Exception)
             {
             }
+            double managedMb = GC.GetTotalMemory(false) / 1_000_000.0;
+            string heaps = GcHeapSource.ModHeapIsSeparate
+                ? "game heap " + Show(MonoHeapMb) + " (used " + Show(usedMb) + "), mods' heap " + Show(managedMb)
+                : "Mono heap " + Show(MonoHeapMb) + " (used " + Show(usedMb) + ", GC.GetTotalMemory " + Show(managedMb) + ")";
             Plugin.Log.LogInfo("Memory: process " + Show(Process.PrivateMb) + " committed (peak "
                 + Show(Process.PrivatePeakMb) + "), working set " + Show(Process.WorkingSetMb)
                 + "; machine " + Show(Process.RamAvailableMb) + " RAM and " + Show(Process.CommitAvailableMb)
-                + " commit available; Mono heap " + Show(MonoHeapMb) + " (used " + Show(usedMb)
-                + ", GC.GetTotalMemory " + Show(GC.GetTotalMemory(false) / 1_000_000.0)
-                + "); Unity reserved " + Show(UnityReservedMb));
+                + " commit available; " + heaps + "; Unity reserved " + Show(UnityReservedMb));
         }
         internal static void Refresh()
         {

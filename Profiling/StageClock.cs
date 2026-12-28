@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using UnityEngine.LowLevel;
 using UnityEngine.PlayerLoop;
@@ -8,40 +7,28 @@ namespace ModProfiler.Profiling
 {
     internal static class StageClock
     {
-        private struct EarlyUpdateEnd { }
-        private struct FixedUpdateStart { }
-        private struct FixedUpdateEnd { }
-        private struct PreUpdateStart { }
-        private struct PreUpdateEnd { }
-        private struct UpdateStart { }
-        private struct UpdateEnd { }
-        private struct PreLateUpdateStart { }
-        private struct PreLateUpdateEnd { }
-        private struct PostLateUpdateStart { }
-        private struct PostLateUpdateEnd { }
-
         private struct Mark
         {
             internal Type Phase;
             internal Type Type;
             internal bool AtEnd;
-            internal PlayerLoopSystem.UpdateFunction Callback;
+            internal Action Callback;
         }
 
         private const int MaxInstalls = 5;
         private static readonly Mark[] Marks =
         {
-            new Mark { Phase = typeof(UnityEngine.PlayerLoop.EarlyUpdate), Type = typeof(EarlyUpdateEnd), AtEnd = true, Callback = OnEarlyUpdateEnd },
-            new Mark { Phase = typeof(UnityEngine.PlayerLoop.FixedUpdate), Type = typeof(FixedUpdateStart), Callback = OnFixedUpdateStart },
-            new Mark { Phase = typeof(UnityEngine.PlayerLoop.FixedUpdate), Type = typeof(FixedUpdateEnd), AtEnd = true, Callback = OnFixedUpdateEnd },
-            new Mark { Phase = typeof(UnityEngine.PlayerLoop.PreUpdate), Type = typeof(PreUpdateStart), Callback = OnPreUpdateStart },
-            new Mark { Phase = typeof(UnityEngine.PlayerLoop.PreUpdate), Type = typeof(PreUpdateEnd), AtEnd = true, Callback = OnPreUpdateEnd },
-            new Mark { Phase = typeof(UnityEngine.PlayerLoop.Update), Type = typeof(UpdateStart), Callback = OnUpdateStart },
-            new Mark { Phase = typeof(UnityEngine.PlayerLoop.Update), Type = typeof(UpdateEnd), AtEnd = true, Callback = OnUpdateEnd },
-            new Mark { Phase = typeof(PreLateUpdate), Type = typeof(PreLateUpdateStart), Callback = OnPreLateUpdateStart },
-            new Mark { Phase = typeof(PreLateUpdate), Type = typeof(PreLateUpdateEnd), AtEnd = true, Callback = OnPreLateUpdateEnd },
-            new Mark { Phase = typeof(PostLateUpdate), Type = typeof(PostLateUpdateStart), Callback = OnPostLateUpdateStart },
-            new Mark { Phase = typeof(PostLateUpdate), Type = typeof(PostLateUpdateEnd), AtEnd = true, Callback = OnPostLateUpdateEnd },
+            new Mark { Phase = typeof(UnityEngine.PlayerLoop.EarlyUpdate), Type = typeof(LoopMarks.EarlyUpdateEnd), AtEnd = true, Callback = OnEarlyUpdateEnd },
+            new Mark { Phase = typeof(UnityEngine.PlayerLoop.FixedUpdate), Type = typeof(LoopMarks.FixedUpdateStart), Callback = OnFixedUpdateStart },
+            new Mark { Phase = typeof(UnityEngine.PlayerLoop.FixedUpdate), Type = typeof(LoopMarks.FixedUpdateEnd), AtEnd = true, Callback = OnFixedUpdateEnd },
+            new Mark { Phase = typeof(UnityEngine.PlayerLoop.PreUpdate), Type = typeof(LoopMarks.PreUpdateStart), Callback = OnPreUpdateStart },
+            new Mark { Phase = typeof(UnityEngine.PlayerLoop.PreUpdate), Type = typeof(LoopMarks.PreUpdateEnd), AtEnd = true, Callback = OnPreUpdateEnd },
+            new Mark { Phase = typeof(UnityEngine.PlayerLoop.Update), Type = typeof(LoopMarks.UpdateStart), Callback = OnUpdateStart },
+            new Mark { Phase = typeof(UnityEngine.PlayerLoop.Update), Type = typeof(LoopMarks.UpdateEnd), AtEnd = true, Callback = OnUpdateEnd },
+            new Mark { Phase = typeof(PreLateUpdate), Type = typeof(LoopMarks.PreLateUpdateStart), Callback = OnPreLateUpdateStart },
+            new Mark { Phase = typeof(PreLateUpdate), Type = typeof(LoopMarks.PreLateUpdateEnd), AtEnd = true, Callback = OnPreLateUpdateEnd },
+            new Mark { Phase = typeof(PostLateUpdate), Type = typeof(LoopMarks.PostLateUpdateStart), Callback = OnPostLateUpdateStart },
+            new Mark { Phase = typeof(PostLateUpdate), Type = typeof(LoopMarks.PostLateUpdateEnd), AtEnd = true, Callback = OnPostLateUpdateEnd },
         };
         private const int FixedBits = (1 << 1) | (1 << 2);
         private const int ExpectedEachCheck = 0x7FF & ~FixedBits;
@@ -91,7 +78,7 @@ namespace ModProfiler.Profiling
                 PlayerLoopSystem root = PlayerLoop.GetCurrentPlayerLoop();
                 bool missing = false;
                 foreach (Mark mark in Marks)
-                    missing |= !Contains(root, mark.Type);
+                    missing |= !LoopMarks.Contains(root, mark.Type);
                 if (!missing)
                 {
                     if (++presentButSilent >= 3)
@@ -110,8 +97,8 @@ namespace ModProfiler.Profiling
                 bool any = false;
                 foreach (Mark mark in Marks)
                 {
-                    if (!Contains(root, mark.Type))
-                        any |= Insert(ref root, mark);
+                    if (!LoopMarks.Contains(root, mark.Type))
+                        any |= LoopMarks.Insert(ref root, mark.Phase, mark.Type, mark.Callback, mark.AtEnd);
                 }
                 if (!any)
                 {
@@ -136,42 +123,6 @@ namespace ModProfiler.Profiling
             gaveUp = true;
             running = false;
             Plugin.Log.LogWarning(reason);
-        }
-
-        private static bool Contains(PlayerLoopSystem system, Type markType)
-        {
-            if (system.type == markType)
-                return true;
-            if (system.subSystemList == null)
-                return false;
-            foreach (PlayerLoopSystem sub in system.subSystemList)
-            {
-                if (Contains(sub, markType))
-                    return true;
-            }
-            return false;
-        }
-
-        private static bool Insert(ref PlayerLoopSystem root, Mark mark)
-        {
-            if (root.subSystemList == null)
-                return false;
-            for (int i = 0; i < root.subSystemList.Length; i++)
-            {
-                if (root.subSystemList[i].type != mark.Phase)
-                    continue;
-                PlayerLoopSystem target = root.subSystemList[i];
-                var list = new List<PlayerLoopSystem>(target.subSystemList ?? new PlayerLoopSystem[0]);
-                var system = new PlayerLoopSystem { type = mark.Type, updateDelegate = mark.Callback };
-                if (mark.AtEnd)
-                    list.Add(system);
-                else
-                    list.Insert(0, system);
-                target.subSystemList = list.ToArray();
-                root.subSystemList[i] = target;
-                return true;
-            }
-            return false;
         }
 
         private static void Start(int bit, int stage)

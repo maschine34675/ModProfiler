@@ -1,4 +1,4 @@
-#if TIMER_BENCHMARK
+#if TIMER_BENCHMARK && !SPT50
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;

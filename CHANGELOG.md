@@ -1,5 +1,126 @@
 # Changelog
 
+## [2.0.0]
+
+### Forge version notes
+
+- For SPT 5.0. On SPT 4.1 stay on version 1.5.0.
+- **New: memory per mod.** The table has a column `KB/F`: how much each mod allocates
+  per frame. On SPT 5.0 all mods share one .NET heap, and cleaning it up stops the
+  frame, typically for 10 ms and more. Now you can see who fills it.
+- **New: every row shows its own time.** A method's numbers no longer contain the
+  measured methods it calls, so nothing is counted twice: the rows add up to the mod,
+  and the mods to the `measured Σ` in the header plus what it shows in brackets for
+  other threads. A mod that patches a method of
+  another mod, or of the game's own rows, no longer inflates that row. The time with
+  the calls inside is still shown, as `incl.` on the method's row.
+- **New: more of a mod's code is measured.** `Awake`, `Start`, `OnEnable`, `OnDisable`,
+  `OnDestroy` and Unity's render, physics and UI event messages now have rows, and so
+  do the methods a mod hands to the game as event handlers or callbacks (`[D]` in the
+  table). For handlers a mod registers later, press Rescan once in the raid. The new
+  setting `Profiling/Delegates` switches the latter off.
+- **New: what limits the frame.** The header says whether your main thread, the render
+  thread, the graphics card or a cap decides how long most frames take, and names the
+  cap where it can: VSync or the game's frame rate limit. A mod only costs FPS while
+  the main thread is the limit.
+- **New: what a spike was.** Each spike now also says how much of it went into cleaning
+  up the mods' heap and what kind of clean-up that was, into compiling mod code for the
+  first time and into the game's own garbage collector, and whether the graphics card
+  held the frame up.
+- **New: a guide for AI agents.** `AGENT_GUIDE.md` in the mod's folder tells an AI
+  assistant how to measure a stretch of your raid without the window, how to check the
+  measurement and how to read it. The README has a request to copy.
+- The counter of methods that could not be measured now also names generic code, which
+  no timer can be put on, and lists it with the patch failures.
+- The header shows two heaps, the game's and that of the mods. On SPT 5.0 these are
+  separate.
+- The `EFT (vanilla)` rows are different ones from those of the SPT 4.1 version, because
+  the game is compiled differently. Do not compare the two.
+- The web window needs Anvil-WebOverlay 1.15.0 or newer. In exclusive fullscreen, where
+  no other window can show, the built-in one takes over.
+- The CSV has ten new columns before `flags`: `alloc_bytes` and its variants, and
+  `self_ms`, `alloc_self_bytes` and their variants for the own time and memory
+  (`csv_format` is now 4). The existing columns such as `total_ms` still contain the
+  measured methods a row calls. Scripts that read the CSV should look columns up by
+  name, not by position, and add up `self_ms` where they want a sum.
+- The sidecar's `format` is now 3: the times of a spike's contributors are own times.
+
+### Added
+
+- A build for **SPT 5.0** (`Spt50/ModProfiler50.csproj`), from the same sources as the
+  SPT 4.1 one.
+- Allocations per method and mod (SPT 5.0), counted to the byte on every thread by the
+  same timers: column `KB/F` in both windows, `alloc_bytes`, `alloc_bytes_per_frame`,
+  `alloc_bytes_per_call` and `alloc_bytes_delta` in the CSV, `alloc_bytes` and
+  `alloc_bytes_delta` per mod in the sidecar. An expanded mod always lists the method
+  that allocates most, however fast it is.
+- Own time and memory per method and mod (SPT 5.0): every number in both windows, the
+  header's `measured Σ` with the part on other threads next to it, `incl.` on a method
+  that calls other measured methods, `self_ms`, `self_ms_per_frame`, `self_ms_delta`,
+  `self_ms_per_frame_delta`, `alloc_self_bytes` and `alloc_self_bytes_delta` in the CSV
+  and per mod in the sidecar, and `self_ms_main_thread` / `self_ms_off_thread` under
+  `measurement`.
+- Rows for more of Unity's messages (`Awake`, `Start`, `OnEnable`, `OnDisable`,
+  `OnDestroy`, `OnApplicationQuit`, and the render, physics, mouse and UI event
+  messages), told by name and parameters, and for the methods mods have handed to the
+  game as delegates (category `Delegate`, setting `Profiling/Delegates`).
+- What limits the frame (SPT 5.0), from Unity's own frame timing: a header line in both
+  windows, `frame_limit` in the sidecar, and `main_thread_ms`, `render_thread_ms` and
+  `gpu_ms` per spike. A cap is named VSync, frame rate limit or frame rate cap from
+  what Unity has switched on (`frame_cap_vsync`, `frame_cap_fps_limit`).
+- What the runtimes took of a spike (SPT 5.0): `mods_gc_ms`, `jit_ms` and `game_gc_ms`
+  per spike, and for the first two also the total and the most in one frame since the
+  last Reset (`mods_gc_pause_ms_since_reset`, `mods_gc_pause_max_ms_in_frame`,
+  `jit_ms_since_reset`, `jit_max_ms_in_frame`). The generation a clean-up of the mods'
+  heap reached, and whether a full one ran in the background: `mods_gc_gen` and
+  `mods_gc_background` per spike.
+- The mods' own heap (SPT 5.0) in both headers and in the sidecar: `mods_heap_mb`,
+  `mods_alloc_mb_s`, `mods_gc_collections_since_reset`, `mods_gc_gen1_since_reset`,
+  `mods_gc_gen2_since_reset`, `mods_gc_mode`. Everything that heap took, measured code
+  or not, as `mods_alloc_bytes_since_reset` under `measurement` and `mods_alloc_bytes`
+  under `delta`: the whole that the rows' `alloc_` columns are a part of.
+- `raid_frames` under `measurement` and `delta` in the sidecar: how many of the frames
+  lay in a running raid, from the start of the raid's clock until its world is
+  unloaded.
+- Generic methods and methods of generic types, which Harmony cannot patch reliably,
+  are counted and listed as not measurable: next to the patch failures in both
+  headers, in the web window's list, and as `measurement.not_measurable` and
+  `not_measurable` in the sidecar.
+- A coroutine or async method that is an endless loop around a `try` block is refused
+  with a reason that says so.
+- The built-in window takes over while the game runs in exclusive fullscreen, and hands
+  the hotkey back afterwards (SPT 5.0).
+- `AGENT_GUIDE.md`, shipped in the SPT 5.0 package next to the README: the procedure
+  for an AI agent that measures with a headless capture — who can switch it, the
+  standard run, the checks on the pair of start and stop export, the fields that answer
+  which question, several exports in one capture, comparing two runs, and files of
+  older versions.
+
+### Changed
+
+- On SPT 5.0 every timer is a patch class of its own, as SPT requires there, and a timed
+  call produces no garbage.
+- On SPT 5.0 the profiler keeps the Unity messages, coroutine steps and patches of all
+  mods from being compiled into their callers when the game starts; otherwise many of
+  them would show 0 calls. This happens at every start and takes about a hundredth of a
+  second.
+- The `EFT (vanilla)` rows on SPT 5.0: thirteen instead of seven, eight of which run
+  inside one of the other five. An exception inside one of these methods is logged there
+  and goes no further, as with any patch on a game method on SPT 5.0.
+- The first activation on SPT 5.0 takes about three seconds.
+- The built-in window keeps its texts between two refreshes instead of building them
+  anew for every frame, so it takes less time and produces far less garbage while open.
+- `csv_format` is 4, the sidecar's `format` 3.
+- The setting `Profiling/MonoBehaviours` now covers all of Unity's messages it measures,
+  not only the four per-frame ones.
+- The start-up line about memory names the game's heap and that of the mods apart.
+- The zips a build writes are named for their SPT version, `-SPT4.1` and `-SPT5.0`, and
+  lie in `dist/`.
+
+### Fixed
+
+- A method Harmony refuses counted as another patch failure with every Rescan.
+
 ## [1.5.0]
 
 ### Forge version notes
