@@ -23,7 +23,7 @@ namespace ModProfiler
     {
         public const string PluginGuid = "com.maschine.ModProfiler";
         public const string PluginName = "maschine-ModProfiler";
-        public const string PluginVersion = "2.0.0";
+        public const string PluginVersion = "2.0.1";
 
 #if SPT50
         internal static new ManualLogSource Log;

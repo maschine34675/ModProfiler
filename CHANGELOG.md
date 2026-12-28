@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.0.1]
+
+### Forge version notes
+
+- **Fixed for SPT 5.0.1:** the methods a mod hands to the game as event handlers or
+  callbacks (`[D]` in the table) are measured again. With version 2.0.0 these rows are
+  missing on SPT 5.0.1, and the log has one warning about it. Their time then counts
+  for whatever measured method calls them, or nowhere, so a mod that uses them looks
+  cheaper than it is. Measure such a mod again with this version.
+- Works on SPT 5.0.0 and 5.0.1.
+
+### Fixed
+
+- The library that connects mods to the game (Il2CppInterop) keeps the delegates it has
+  converted in a different form since SPT 5.0.1, and the scan no longer recognised its
+  tables. It now reads only which methods are in them.
+
 ## [2.0.0]
 
 ### Forge version notes

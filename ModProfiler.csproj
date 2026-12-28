@@ -7,7 +7,7 @@
     <Company>https://github.com/maschine34675/ModProfiler</Company>
     <Nullable>disable</Nullable>
     <Authors>maschine</Authors>
-    <AssemblyVersion>2.0.0</AssemblyVersion>
+    <AssemblyVersion>2.0.1</AssemblyVersion>
     <FileVersion>$(AssemblyVersion)</FileVersion>
     <Version>$(AssemblyVersion)</Version>
     <LangVersion>latest</LangVersion>
