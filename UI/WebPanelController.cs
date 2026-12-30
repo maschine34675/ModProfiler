@@ -20,12 +20,9 @@ namespace ModProfiler.UI
         private readonly List<MethodStats> methodScratch = new List<MethodStats>();
         private static string pageHtml;
         private bool blockingGameInput;
-
-#if SPT50
         public WebPanelController(IntPtr pointer) : base(pointer)
         {
         }
-#endif
 
         private void Start()
         {
@@ -48,13 +45,24 @@ namespace ModProfiler.UI
         private void Update()
         {
             WebOverlayGate.Pump();
+            if (!enabled)
+                return;
             bool live = WebOverlayGate.IsVisible();
             if (live != shown)
             {
                 shown = live;
-                ProfilerCore.SetActive(live);
-                if (live)
-                    nextSnapshot = 0f;
+                if (live && !ProfilerCore.Instrumented)
+                {
+                    firstScanAt = Time.unscaledTime + FirstScanWaitSeconds;
+                    WebOverlayGate.Post("firstscan", "");
+                }
+                else
+                {
+                    firstScanAt = float.PositiveInfinity;
+                    ProfilerCore.SetActive(live);
+                    if (live)
+                        nextSnapshot = 0f;
+                }
             }
             if (CsvExport.LastExportMessage != lastExportShown)
             {
@@ -65,12 +73,14 @@ namespace ModProfiler.UI
             ManageRaidInput();
             ReportInputState();
 
-#if SPT50
             FollowDisplayMode();
-#endif
             if (OwnsHotkey && !ProfilerWindow.IsOpen && ProfilerWindow.HotkeyFrame != Time.frameCount
                 && Hotkey.IsPressed(Plugin.ToggleKey.Value))
                 TogglePanel();
+            if (shown && Time.unscaledTime >= firstScanAt)
+                FirstScan();
+            if (shown)
+                Instrumenter.WatchPatches();
             if (shown && ProfilerCore.Instrumented && ProfilerCore.FramesObserved > 0
                 && Time.unscaledTime >= nextSnapshot)
             {
@@ -124,8 +134,6 @@ namespace ModProfiler.UI
             if (WebOverlayGate.IsUsable)
                 WebOverlayGate.Shutdown();
         }
-
-#if SPT50
         private void FollowDisplayMode()
         {
             bool canShow = WebOverlayGate.CanShow();
@@ -138,20 +146,30 @@ namespace ModProfiler.UI
                 ? "the profiler uses the web window again"
                 : "the game runs in exclusive fullscreen, where the web window cannot show - using the built-in overlay");
         }
-#endif
+        private const float FirstScanWaitSeconds = 3f;
+        private float firstScanAt = float.PositiveInfinity;
+        [HideFromIl2Cpp]
+        private string FirstScan()
+        {
+            firstScanAt = float.PositiveInfinity;
+            if (!WebOverlayGate.IsVisible())
+                return "";
+            if (!ProfilerCore.Instrumented)
+            {
+                Plugin.Log.LogInfo("first activation - instrumenting all mod code, this can take a moment...");
+                Instrumenter.InstrumentAll();
+            }
+            if (!ProfilerCore.Active)
+                ProfilerCore.ResetWindows();
+            ProfilerCore.SetActive(true);
+            nextSnapshot = 0f;
+            return "first scan complete: " + ProfilerCore.StatsByMethod.Count + " methods instrumented";
+        }
 
         private void TogglePanel()
         {
-            if (!shown)
-            {
-                if (!ProfilerCore.Instrumented)
-                {
-                    Plugin.Log.LogInfo("first activation - instrumenting all mod code, this can take a moment...");
-                    Instrumenter.InstrumentAll();
-                }
-                if (!ProfilerCore.Active)
-                    ProfilerCore.ResetWindows();
-            }
+            if (!shown && ProfilerCore.Instrumented && !ProfilerCore.Active)
+                ProfilerCore.ResetWindows();
 
             string html = LoadPage();
             if (html == null || !WebOverlayGate.Toggle(html, 960, 640,
@@ -166,6 +184,12 @@ namespace ModProfiler.UI
             }
 
             shown = !shown;
+            if (shown && !ProfilerCore.Instrumented)
+            {
+                shown = false;
+                return;
+            }
+            firstScanAt = float.PositiveInfinity;
             ProfilerCore.SetActive(shown);
             if (shown)
                 nextSnapshot = 0f;
@@ -174,6 +198,7 @@ namespace ModProfiler.UI
         {
             OwnsHotkey = false;
             shown = false;
+            firstScanAt = float.PositiveInfinity;
             ProfilerCore.SetActive(false);
             ReleaseGameInput();
             enabled = false;
@@ -213,7 +238,8 @@ namespace ModProfiler.UI
                     nextSnapshot = 0f;
                     break;
                 case "resume":
-                    ProfilerCore.SetActive(shown);
+                    if (ProfilerCore.Instrumented)
+                        ProfilerCore.SetActive(shown);
                     nextSnapshot = 0f;
                     break;
                 case "reset":
@@ -238,6 +264,8 @@ namespace ModProfiler.UI
             switch (payload)
             {
                 case "csv":
+                    if (!ProfilerCore.Instrumented)
+                        return "nothing to export before the first scan";
                     try
                     {
                         return CsvExport.Begin(CsvExport.TriggerManual);
@@ -255,6 +283,14 @@ namespace ModProfiler.UI
                         nextSnapshot = 0f;
                     }
                     return "rescan complete: " + ProfilerCore.StatsByMethod.Count + " methods instrumented";
+                case "state":
+                    if (!ProfilerCore.Instrumented)
+                        return "scan";
+                    if (!float.IsPositiveInfinity(firstScanAt))
+                        FirstScan();
+                    return "ready";
+                case "scan":
+                    return FirstScan();
                 default:
                     return null;
             }
@@ -334,6 +370,7 @@ namespace ModProfiler.UI
                 AppendNumbers(reply, m.WindowAvgMs(frames), m.WindowMaxMs(frames),
                     m.WindowCallsPerFrame(frames), m.TotalSelfTicks * ProfilerCore.MsPerTick, m.WindowKbPerFrame(frames));
                 reply.Append(",\"incl\":").Append(m.WindowInclusiveMs(frames).ToString("F4", CultureInfo.InvariantCulture));
+                AppendOffThread(reply, m.WindowOffMs(frames));
                 if (m.Growth != null && m.Growth.Growing)
                 {
                     reply.Append(",\"g\":");
@@ -374,6 +411,10 @@ namespace ModProfiler.UI
                 .Append(",\"frames\":").Append(frames)
                 .Append(",\"profiled\":[").Append(ProfilerCore.ProfiledMainMs.ToString("F3", CultureInfo.InvariantCulture))
                 .Append(',').Append(ProfilerCore.ProfiledOffMs.ToString("F3", CultureInfo.InvariantCulture)).Append(']')
+                .Append(",\"parts\":[").Append(ProfilerCore.ModsMainMs.ToString("F3", CultureInfo.InvariantCulture))
+                .Append(',').Append(ProfilerCore.ModsOffMs.ToString("F3", CultureInfo.InvariantCulture)).Append(']')
+                .Append(",\"newPatches\":").Append(Instrumenter.PatchedSinceScan())
+                .Append(",\"raidUnscanned\":").Append(ProfilerCore.RaidUnscanned ? "true" : "false")
                 .Append(",\"failures\":").Append(ProfilerCore.PatchFailures)
                 .Append(",\"unmeasured\":").Append(ProfilerCore.NotMeasurableCount)
                 .Append(",\"gc\":").Append(ProfilerCore.GcCount())
@@ -385,7 +426,7 @@ namespace ModProfiler.UI
                     ? ProfilerCore.AllocMbS.ToString("F2", CultureInfo.InvariantCulture)
                     : "null")
                 .Append(",\"allocSource\":\"").Append(GcHeapSource.SourceName).Append('"')
-                .Append(",\"modHeap\":").Append(ModHeapOrNull())
+                .Append(",\"modHeap\":").Append(ModHeap())
                 .Append(",\"limit\":").Append(LimitOrNull())
                 .Append(",\"processMb\":").Append(NumberOrNull(MemorySource.Process.PrivateMb))
                 .Append(",\"ramFreeMb\":").Append(NumberOrNull(MemorySource.Process.RamAvailableMb))
@@ -408,6 +449,7 @@ namespace ModProfiler.UI
                 json.Append("{\"t\":\"").Append(spike.Time).Append("\",\"ms\":")
                     .Append(spike.FrameMs.ToString("F1", CultureInfo.InvariantCulture))
                     .Append(",\"gc\":").Append(spike.Gc ? "true" : "false")
+                    .Append(",\"r\":").Append(spike.InRaid == null ? "null" : spike.InRaid.Value ? "true" : "false")
                     .Append(",\"rt\":").Append(double.IsNaN(spike.JitMs) ? "null"
                         : "[" + spike.ModGcMs.ToString("F1", CultureInfo.InvariantCulture)
                         + "," + spike.JitMs.ToString("F1", CultureInfo.InvariantCulture)
@@ -460,9 +502,11 @@ namespace ModProfiler.UI
 
                 json.Append("{\"n\":");
                 AppendJsonString(json, mod.Name);
-                AppendNumbers(json, mod.WindowAvgMs(frames), mod.WindowMaxMs(frames),
+                double avgMs = mod.WindowAvgMs(frames);
+                AppendNumbers(json, avgMs, mod.WindowMaxMs(frames),
                     mod.WindowCallsPerFrame(frames), mod.TotalSelfTicks * ProfilerCore.MsPerTick,
                     mod.WindowKbPerFrame(frames));
+                AppendOffThread(json, avgMs - mod.WindowMainAvgMs(frames));
                 bool anyGrowth = false;
                 foreach (MethodStats m in mod.Methods)
                 {
@@ -489,10 +533,8 @@ namespace ModProfiler.UI
         }
 
         [HideFromIl2Cpp]
-        private static string ModHeapOrNull()
+        private static string ModHeap()
         {
-            if (!GcHeapSource.ModHeapIsSeparate)
-                return "null";
             return "[" + ProfilerCore.ModGcCount.ToString(CultureInfo.InvariantCulture)
                 + "," + ProfilerCore.ModHeapMb.ToString("F1", CultureInfo.InvariantCulture)
                 + "," + ProfilerCore.ModAllocMbS.ToString("F2", CultureInfo.InvariantCulture)
@@ -526,12 +568,17 @@ namespace ModProfiler.UI
         [HideFromIl2Cpp]
         private static void AppendNumbers(StringBuilder sb, double avg, double max, double calls, double total, double kb)
         {
-            if (GcHeapSource.ModHeapIsSeparate)
-                sb.Append(",\"alloc\":").Append(kb.ToString("F2", CultureInfo.InvariantCulture));
-            sb.Append(",\"avg\":").Append(avg.ToString("F4", CultureInfo.InvariantCulture))
+            sb.Append(",\"alloc\":").Append(kb.ToString("F2", CultureInfo.InvariantCulture))
+              .Append(",\"avg\":").Append(avg.ToString("F4", CultureInfo.InvariantCulture))
               .Append(",\"max\":").Append(max.ToString("F3", CultureInfo.InvariantCulture))
               .Append(",\"calls\":").Append(calls.ToString("F1", CultureInfo.InvariantCulture))
               .Append(",\"total\":").Append(total.ToString("F0", CultureInfo.InvariantCulture));
+        }
+        [HideFromIl2Cpp]
+        private static void AppendOffThread(StringBuilder sb, double offMs)
+        {
+            if (offMs >= 0.00005)
+                sb.Append(",\"off\":").Append(offMs.ToString("F4", CultureInfo.InvariantCulture));
         }
 
         [HideFromIl2Cpp]

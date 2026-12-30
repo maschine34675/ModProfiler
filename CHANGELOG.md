@@ -1,5 +1,112 @@
 # Changelog
 
+## [2.1.0]
+
+### Forge version notes
+
+- **New: the code of bot mods is measured.** A method of a mod that replaces one of the
+  game, of Unity or of another mod, and is called through it, now has a row (`[O]` in
+  the table): the layers and actions of a bot mod built on BigBrain, or an operation of
+  the player's hands that a mod adds. Until now the time of such a method counted for
+  the measured method around it, or nowhere. For a bot mod that was the game's own bot
+  rows under `EFT (vanilla)`: the mod looked cheaper than it is, and the game more
+  expensive. Measure such a mod again with this version, and do not compare its
+  numbers, those of BigBrain or those of `EFT (vanilla)` with an older measurement. The
+  new setting `Profiling/Overrides` switches these rows off.
+- **Changed: a spike names the mods that held up its frame.** The mods and methods
+  listed for a spike are now those with the most time on the main thread. Work on
+  other threads runs beside the frame, and a long download or file write no longer
+  heads the list of the spike it happened to end in. `Max ms` and `% Frame` in the
+  table follow the same rule, and a method that ran on other threads says how much of
+  its average that was.
+- **Fixed:** a method that hands out the items of a list one by one (`yield return` in
+  a method that returns `IEnumerable`) was measured as a coroutine, with a timer on
+  every item. These rows are gone, and such a loop is no longer slowed down while the
+  profiler measures.
+- **New: what all mods together take of the frame.** The header's sum used to hold
+  the game's own measured methods as well. It is now `mods Σ`, the measured code of
+  all mods per frame with its share of the frame time. The game's methods keep their
+  line in the table, `EFT (vanilla)`.
+- **Changed: the window opens before the first scan.** The first press of the hotkey
+  froze the game for a few seconds with nothing to see. Now the window comes up first
+  and says that the game is about to stand still.
+- The profiler says when a Rescan is due: when mods have put on patches that no scan
+  has looked at, and in a raid until one scan has run in a raid.
+- **Fixed:** when the web window failed, for example without the WebView2 runtime or
+  when its browser process died, the hotkey could do nothing until the game was
+  restarted. The built-in window now takes over on the next press.
+- The export names the map of each raid, says for every spike whether it lay in a
+  raid, and counts all spikes, not only the 200 it lists. It has the frame times of the
+  raid alone, without the menu and the loading screens, and the least RAM that was
+  available.
+- Works on SPT 5.0.0 and 5.0.1.
+
+### Added
+
+- Rows for overrides (`category` `Override`, `kind` `Override`, named
+  `Class.Method (override)`): every method of a mod that replaces a virtual method
+  declared in another assembly. The CSV's `target` column names the replaced method,
+  such as `CustomLayer.IsActive`. Left out are methods that replace one of .NET, of
+  the mod loader or of the libraries patches are written with, methods that implement
+  an interface, and property accessors. An override that returns a narrower type than
+  the method it replaces is not recognised as one. An override in generic code is
+  listed under `not_measurable`. Like the other ways into a mod, these methods are
+  kept from being compiled into their caller when the game starts.
+- Sidecar, all as new fields (`format` stays 3):
+  - `measurement.raids`: the raids the counted frames lay in, the last 20 since the
+    Reset, each with `map`, `first_frame` and `frames`.
+  - `spikes[].in_raid`: whether the spike's frame lay in a running raid.
+  - `measurement.spike_count` and `delta.spike_count`: every spike, where `spikes`
+    keeps the last 200.
+  - `ms_main_thread` and `method_ms_main_thread` for each contributor of a spike.
+  - `self_ms_off_thread` and `self_ms_off_thread_delta` per mod: the part of its own
+    time that ran on other threads.
+  - `frame_times.raid_total` and `frame_times.raid_delta`: the frame times of the
+    frames in a running raid alone.
+  - `p999_ms` in every block of `frame_times`: the time one frame in a thousand
+    exceeds.
+  - `measurement.raid_spike_count` and `delta.raid_spike_count`: the spikes that lay
+    in a running raid.
+  - `measurement.mods_self_ms_main_thread` and `mods_self_ms_off_thread`: the own time
+    of all rows without those of `EFT (vanilla)`.
+  - `measurement.patched_since_scan`: how many patch methods of mods (Harmony
+    prefixes, postfixes and finalizers) are in use that no scan has looked at.
+  - `measurement.scanned_in_raid`: whether any scan since the game started ran in a
+    running raid.
+  - `measurement.system_ram_available_min_mb` and `system_commit_available_min_mb`:
+    the least of each since the Reset.
+- Both windows say how many patch methods of mods are in use that no scan has looked
+  at, and that so have no rows yet: the web window on its Rescan button, the built-in
+  window in its header. In a raid they ask for a Rescan until one scan has run in a
+  raid, since mods hook much of their raid code up only when a raid begins.
+- The web window dims the spike lines of frames outside a raid.
+
+### Changed
+
+- A spike's contributors are picked and ranked by their own time on the main thread,
+  and so is the method named for each. `ms` and `method_ms` keep their meaning, the
+  time on every thread; a mod that only worked on other threads in that frame is no
+  longer listed.
+- `Max ms` in both windows is the most a mod or method took of one frame on the main
+  thread, and `% Frame` is the main thread's share. The average still contains the
+  time on other threads; the web window names that part in the tooltip of a mod's
+  average and at the end of a method's row, the built-in window on a line under the
+  method.
+- The header's `measured Σ` is now `mods Σ` with its share of the frame time. The
+  rows of `EFT (vanilla)` are no longer in it.
+- The first scan after the game started runs once the window is on screen, a moment
+  after the press of the hotkey, and the window says so beforehand. A headless capture
+  scans as before.
+
+### Fixed
+
+- The state machine the compiler makes of a method that returns `IEnumerable` is no
+  longer taken for a coroutine. A coroutine returns `IEnumerator`.
+- A web window that reported a failure after it had been asked for, be it while it
+  started or later, left the hotkey with the web window, which was gone: the key did
+  nothing until the game was restarted. The built-in window now gets it, as the log
+  line of the failure has always said.
+
 ## [2.0.1]
 
 ### Forge version notes

@@ -17,8 +17,6 @@ namespace ModProfiler.Profiling
         private static ProfilerRecorder incremental;
         private static bool collectWorks;
         private static bool incrementalWorks;
-
-        internal static bool Available => true;
         internal static void Sample(out double modGcMs, out double jitMs, out double gameGcMs)
         {
             TimeSpan pause = GC.GetTotalPauseDuration();

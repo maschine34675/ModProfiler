@@ -34,6 +34,7 @@ namespace ModProfiler.UI
             internal long Exceptions;
             internal long Bytes;
             internal long SelfTicks;
+            internal long OffSelfTicks;
             internal long SelfBytes;
         }
         private struct ModRow
@@ -58,6 +59,8 @@ namespace ModProfiler.UI
             internal double SelfMsPerFrame;
             internal double SelfMsDelta;
             internal double SelfMsPerFrameDelta;
+            internal double SelfOffMs;
+            internal double SelfOffMsDelta;
             internal long SelfBytes;
             internal long SelfBytesDelta;
         }
@@ -75,10 +78,13 @@ namespace ModProfiler.UI
             internal long Frames;
             internal double Seconds;
             internal long RaidFrames;
+            internal long SpikeCount;
+            internal long RaidSpikeCount;
             internal long ModAllocBytes;
             internal int ResetCount;
             internal List<RowBaseline> Rows;
             internal FrameTimeHistogram.Mark FrameTimes;
+            internal FrameTimeHistogram.Mark RaidFrameTimes;
         }
 
         private static readonly ConcurrentQueue<Outcome> finished = new ConcurrentQueue<Outcome>();
@@ -127,9 +133,11 @@ namespace ModProfiler.UI
             string csv = BuildCsv(committed, deltaFrames, rows, mods, out int idleRows);
             FrameTimeHistogram.Mark frameMark = ProfilerCore.FrameTimes.Begin(index,
                 out FrameTimeHistogram.Summary framesTotal, out FrameTimeHistogram.Summary framesDelta);
+            FrameTimeHistogram.Mark raidFrameMark = ProfilerCore.RaidFrameTimes.Begin(index,
+                out FrameTimeHistogram.Summary raidFramesTotal, out FrameTimeHistogram.Summary raidFramesDelta);
             string json = BuildSidecar(now, index, trigger, sessionFolder, baseName + ".csv", sinceReset, deltaValid,
                 deltaFrames, deltaSeconds, deltaRaidFrames, deltaModAllocBytes, previousFile, idleRows, timersIntact,
-                mods, framesTotal, framesDelta);
+                mods, framesTotal, framesDelta, raidFramesTotal, raidFramesDelta);
 
             var outcome = new Outcome
             {
@@ -140,10 +148,13 @@ namespace ModProfiler.UI
                 Frames = ProfilerCore.TotalFrames,
                 Seconds = ProfilerCore.MeasuredSeconds,
                 RaidFrames = ProfilerCore.RaidFrames,
+                SpikeCount = ProfilerCore.SpikeCount,
+                RaidSpikeCount = ProfilerCore.RaidSpikeCount,
                 ModAllocBytes = ProfilerCore.ModAllocBytes,
                 ResetCount = ProfilerCore.ResetCount,
                 Rows = rows,
                 FrameTimes = frameMark,
+                RaidFrameTimes = raidFrameMark,
             };
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -261,6 +272,8 @@ namespace ModProfiler.UI
             ProfilerCore.ExportFrames = outcome.Frames;
             ProfilerCore.ExportSeconds = outcome.Seconds;
             ProfilerCore.ExportRaidFrames = outcome.RaidFrames;
+            ProfilerCore.ExportSpikeCount = outcome.SpikeCount;
+            ProfilerCore.ExportRaidSpikeCount = outcome.RaidSpikeCount;
             ProfilerCore.ExportModAllocBytes = outcome.ModAllocBytes;
             ProfilerCore.ExportFile = outcome.BaseName + ".csv";
             ProfilerCore.ResetSinceExport = false;
@@ -271,10 +284,12 @@ namespace ModProfiler.UI
                 b.Row.ExportExceptions = b.Exceptions;
                 b.Row.ExportBytes = b.Bytes;
                 b.Row.ExportSelfTicks = b.SelfTicks;
+                b.Row.ExportOffSelfTicks = b.OffSelfTicks;
                 b.Row.ExportSelfBytes = b.SelfBytes;
                 b.Row.SeenAtExport = outcome.Index;
             }
             ProfilerCore.FrameTimes.Commit(outcome.Index, outcome.FrameTimes);
+            ProfilerCore.RaidFrameTimes.Commit(outcome.Index, outcome.RaidFrameTimes);
         }
         private static string UniqueBaseName(string dir, string baseName)
         {
@@ -332,6 +347,7 @@ namespace ModProfiler.UI
                     double selfMsPerFrameDelta = 0.0;
                     sum.SelfMs += selfMs;
                     sum.SelfMsPerFrame += selfMsPerFrame;
+                    sum.SelfOffMs += m.TotalOffSelfTicks * ProfilerCore.MsPerTick;
                     sum.SelfBytes += m.TotalSelfBytes;
                     bool isNew = committed > 0 && m.SeenAtExport != committed;
                     if (counted)
@@ -409,6 +425,7 @@ namespace ModProfiler.UI
                         selfMsPerFrameDelta = intervalFrames > 0 ? selfMsDelta / intervalFrames : 0.0;
                         sum.SelfMsDelta += selfMsDelta;
                         sum.SelfMsPerFrameDelta += selfMsPerFrameDelta;
+                        sum.SelfOffMsDelta += (m.TotalOffSelfTicks - m.ExportOffSelfTicks) * ProfilerCore.MsPerTick;
                         sum.SelfBytesDelta += m.TotalSelfBytes - m.ExportSelfBytes;
                         if (counted)
                         {
@@ -426,18 +443,11 @@ namespace ModProfiler.UI
                     if (!isNew)
                         sb.Append((m.TotalExceptions - m.ExportExceptions).ToString(CultureInfo.InvariantCulture));
                     sb.Append(',');
-                    if (GcHeapSource.ModHeapIsSeparate)
-                    {
-                        sb.Append(m.TotalBytes.ToString(CultureInfo.InvariantCulture)).Append(',');
-                        Num(sb, frames > 0 ? (double)m.TotalBytes / frames : 0.0, 1).Append(',');
-                        Num(sb, m.TotalCalls > 0 ? (double)m.TotalBytes / m.TotalCalls : 0.0, 1).Append(',');
-                        if (!isNew)
-                            sb.Append((m.TotalBytes - m.ExportBytes).ToString(CultureInfo.InvariantCulture));
-                    }
-                    else
-                    {
-                        sb.Append(",,,");
-                    }
+                    sb.Append(m.TotalBytes.ToString(CultureInfo.InvariantCulture)).Append(',');
+                    Num(sb, frames > 0 ? (double)m.TotalBytes / frames : 0.0, 1).Append(',');
+                    Num(sb, m.TotalCalls > 0 ? (double)m.TotalBytes / m.TotalCalls : 0.0, 1).Append(',');
+                    if (!isNew)
+                        sb.Append((m.TotalBytes - m.ExportBytes).ToString(CultureInfo.InvariantCulture));
                     sb.Append(',');
                     Num(sb, selfMs, 3).Append(',');
                     Num(sb, selfMsPerFrame, 5).Append(',');
@@ -447,10 +457,9 @@ namespace ModProfiler.UI
                     if (!isNew)
                         Num(sb, selfMsPerFrameDelta, 5);
                     sb.Append(',');
-                    if (GcHeapSource.ModHeapIsSeparate)
-                        sb.Append(m.TotalSelfBytes.ToString(CultureInfo.InvariantCulture));
+                    sb.Append(m.TotalSelfBytes.ToString(CultureInfo.InvariantCulture));
                     sb.Append(',');
-                    if (GcHeapSource.ModHeapIsSeparate && !isNew)
+                    if (!isNew)
                         sb.Append((m.TotalSelfBytes - m.ExportSelfBytes).ToString(CultureInfo.InvariantCulture));
                     sb.Append(',')
                       .Append(string.Join(" ", flags)).Append(',')
@@ -464,6 +473,7 @@ namespace ModProfiler.UI
                         Exceptions = m.TotalExceptions,
                         Bytes = m.TotalBytes,
                         SelfTicks = m.TotalSelfTicks,
+                        OffSelfTicks = m.TotalOffSelfTicks,
                         SelfBytes = m.TotalSelfBytes
                     });
                 }
@@ -482,6 +492,8 @@ namespace ModProfiler.UI
 
         private static string TargetList(MethodStats m)
         {
+            if (m.Replaces != null)
+                return MethodShape.ReplacedName(m.Replaces);
             if (m.Targets == null || m.Targets.Count == 0)
                 return "";
             if (m.Targets.Count == 1)
@@ -499,6 +511,7 @@ namespace ModProfiler.UI
                 .ValueOrNull("p50_ms", s.P50Ms, 2)
                 .ValueOrNull("p95_ms", s.P95Ms, 2)
                 .ValueOrNull("p99_ms", s.P99Ms, 2)
+                .ValueOrNull("p999_ms", s.P999Ms, 2)
                 .ValueOrNull("max_ms", s.MaxMs, 2);
             for (int i = 0; i < FrameTimeHistogram.OverThresholdsMs.Length; i++)
                 json.Value("over_" + FrameTimeHistogram.OverThresholdsMs[i].ToString(CultureInfo.InvariantCulture) + "ms", s.Over[i]);
@@ -509,8 +522,12 @@ namespace ModProfiler.UI
             string csvFile, bool sinceReset, bool deltaValid, long deltaFrames, double deltaSeconds,
             long deltaRaidFrames, long deltaModAllocBytes,
             string previousFile, int idleRows, bool timersIntact, List<ModRow> mods,
-            FrameTimeHistogram.Summary framesTotal, FrameTimeHistogram.Summary framesDelta)
+            FrameTimeHistogram.Summary framesTotal, FrameTimeHistogram.Summary framesDelta,
+            FrameTimeHistogram.Summary raidFramesTotal, FrameTimeHistogram.Summary raidFramesDelta)
         {
+            ModStats game = Instrumenter.VanillaMod;
+            long gameMainTicks = game?.TotalMainSelfTicks ?? 0L;
+            long gameOffTicks = game != null ? game.TotalSelfTicks - game.TotalMainSelfTicks : 0L;
             MemorySource.Refresh();
             ProcessMemory.Reading memory = MemorySource.Process;
             var sb = new StringBuilder(16 * 1024);
@@ -549,12 +566,36 @@ namespace ModProfiler.UI
                     .Value("seconds", ProfilerCore.MeasuredSeconds, 3)
                     .Value("avg_fps", ProfilerCore.MeasuredSeconds > 0.0
                         ? (ProfilerCore.TotalFrames - ProfilerCore.SkippedFrames) / ProfilerCore.MeasuredSeconds : 0.0, 1)
-                    .ValueOrNull("raid_frames", RaidValue(ProfilerCore.RaidFrames), 0)
+                    .ValueOrNull("raid_frames", RaidValue(ProfilerCore.RaidFrames), 0);
+            if (!RaidProbe.Available)
+            {
+                json.Value("raids", (string)null);
+            }
+            else
+            {
+                json.BeginArray("raids");
+                foreach (RaidLog.Entry raid in ProfilerCore.Raids.Entries)
+                    json.BeginObject()
+                        .Value("map", raid.Map)
+                        .Value("first_frame", raid.FirstFrame)
+                        .Value("frames", raid.Frames)
+                    .EndObject();
+                json.EndArray();
+            }
+            json
+                    .Value("spike_count", ProfilerCore.SpikeCount)
+                    .ValueOrNull("raid_spike_count", RaidValue(ProfilerCore.RaidSpikeCount), 0)
                     .Value("active", ProfilerCore.Active)
                     .Value("headless", ProfilerCore.CaptureHeld)
                     .Value("reset_count", ProfilerCore.ResetCount)
                     .Value("rescan_count", ProfilerCore.RescanCount)
                     .Value("instrumented_methods", ProfilerCore.StatsByMethod.Count)
+                    .Value("patched_since_scan", Instrumenter.PatchedSinceScan(now: true));
+                if (RaidProbe.Available)
+                    json.Value("scanned_in_raid", Instrumenter.ScannedInRaid);
+                else
+                    json.Value("scanned_in_raid", (string)null);
+                json
                     .Value("rows_idle", idleRows)
                     .Value("patch_failures", ProfilerCore.PatchFailures)
                     .Value("not_measurable", ProfilerCore.NotMeasurableCount)
@@ -564,6 +605,8 @@ namespace ModProfiler.UI
                     .Value("stage_marks", StageClock.State)
                     .Value("self_ms_main_thread", ProfilerCore.TotalMainSelfTicks * ProfilerCore.MsPerTick, 3)
                     .Value("self_ms_off_thread", ProfilerCore.TotalOffSelfTicks * ProfilerCore.MsPerTick, 3)
+                    .Value("mods_self_ms_main_thread", (ProfilerCore.TotalMainSelfTicks - gameMainTicks) * ProfilerCore.MsPerTick, 3)
+                    .Value("mods_self_ms_off_thread", (ProfilerCore.TotalOffSelfTicks - gameOffTicks) * ProfilerCore.MsPerTick, 3)
                     .ValueOrNull("overhead_floor_us_per_call", Calibration.FloorUs, 3)
                     .ValueOrNull("overhead_detour_us_per_call", Calibration.DetourUs, 3)
                     .Value("gc_mode_enabled", ProfilerCore.GcModeEnabled)
@@ -571,22 +614,24 @@ namespace ModProfiler.UI
                     .ValueOrNull("heap_peak_mb_since_reset", ProfilerCore.HeapPeakMb, 1)
                     .ValueOrNull("alloc_mb_s", GcHeapSource.Available ? ProfilerCore.AllocMbS : double.NaN, 2)
                     .Value("alloc_source", GcHeapSource.SourceName)
-                    .ValueOrNull("mods_heap_mb", ModHeapValue(ProfilerCore.ModHeapMb), 1)
-                    .ValueOrNull("mods_alloc_mb_s", ModHeapValue(ProfilerCore.ModAllocMbS), 2)
-                    .ValueOrNull("mods_alloc_bytes_since_reset", ModHeapValue(ProfilerCore.ModAllocBytes), 0)
-                    .ValueOrNull("mods_gc_collections_since_reset", ModHeapValue(ProfilerCore.ModGcMeasured), 0)
-                    .ValueOrNull("mods_gc_gen1_since_reset", ModHeapValue(ProfilerCore.ModGcGen1Measured), 0)
-                    .ValueOrNull("mods_gc_gen2_since_reset", ModHeapValue(ProfilerCore.ModGcGen2Measured), 0)
+                    .ValueOrNull("mods_heap_mb", ProfilerCore.ModHeapMb, 1)
+                    .ValueOrNull("mods_alloc_mb_s", ProfilerCore.ModAllocMbS, 2)
+                    .ValueOrNull("mods_alloc_bytes_since_reset", ProfilerCore.ModAllocBytes, 0)
+                    .ValueOrNull("mods_gc_collections_since_reset", ProfilerCore.ModGcMeasured, 0)
+                    .ValueOrNull("mods_gc_gen1_since_reset", ProfilerCore.ModGcGen1Measured, 0)
+                    .ValueOrNull("mods_gc_gen2_since_reset", ProfilerCore.ModGcGen2Measured, 0)
                     .Value("mods_gc_mode", RuntimeCosts.ModGcMode())
-                    .ValueOrNull("mods_gc_pause_ms_since_reset", RuntimeValue(ProfilerCore.ModGcPauseMs), 1)
-                    .ValueOrNull("mods_gc_pause_max_ms_in_frame", RuntimeValue(ProfilerCore.ModGcPauseMaxMs), 1)
-                    .ValueOrNull("jit_ms_since_reset", RuntimeValue(ProfilerCore.JitMs), 1)
-                    .ValueOrNull("jit_max_ms_in_frame", RuntimeValue(ProfilerCore.JitMaxMs), 1)
+                    .ValueOrNull("mods_gc_pause_ms_since_reset", ProfilerCore.ModGcPauseMs, 1)
+                    .ValueOrNull("mods_gc_pause_max_ms_in_frame", ProfilerCore.ModGcPauseMaxMs, 1)
+                    .ValueOrNull("jit_ms_since_reset", ProfilerCore.JitMs, 1)
+                    .ValueOrNull("jit_max_ms_in_frame", ProfilerCore.JitMaxMs, 1)
                     .ValueOrNull("process_private_mb", memory.PrivateMb, 1)
                     .ValueOrNull("process_private_peak_mb", memory.PrivatePeakMb, 1)
                     .ValueOrNull("process_working_set_mb", memory.WorkingSetMb, 1)
                     .ValueOrNull("system_ram_available_mb", memory.RamAvailableMb, 1)
                     .ValueOrNull("system_commit_available_mb", memory.CommitAvailableMb, 1)
+                    .ValueOrNull("system_ram_available_min_mb", MemorySource.RamAvailableMinMb, 1)
+                    .ValueOrNull("system_commit_available_min_mb", MemorySource.CommitAvailableMinMb, 1)
                     .ValueOrNull("mono_heap_mb", MemorySource.MonoHeapMb, 1)
                     .ValueOrNull("unity_reserved_mb", MemorySource.UnityReservedMb, 1)
                 .EndObject()
@@ -595,7 +640,9 @@ namespace ModProfiler.UI
                     .Value("frames", deltaFrames)
                     .Value("seconds", deltaSeconds, 3)
                     .ValueOrNull("raid_frames", RaidValue(deltaRaidFrames), 0)
-                    .ValueOrNull("mods_alloc_bytes", ModHeapValue(deltaModAllocBytes), 0)
+                    .Value("spike_count", ProfilerCore.SpikeCount - ProfilerCore.ExportSpikeCount)
+                    .ValueOrNull("raid_spike_count", RaidValue(ProfilerCore.RaidSpikeCount - ProfilerCore.ExportRaidSpikeCount), 0)
+                    .ValueOrNull("mods_alloc_bytes", deltaModAllocBytes, 0)
                     .Value("previous_file", sinceReset ? null : previousFile)
                     .Value("valid", deltaValid)
                 .EndObject();
@@ -603,6 +650,15 @@ namespace ModProfiler.UI
             json.BeginObject("frame_times");
             AppendFrameTimes(json, "total", framesTotal);
             AppendFrameTimes(json, "delta", framesDelta);
+            if (RaidProbe.Available)
+            {
+                AppendFrameTimes(json, "raid_total", raidFramesTotal);
+                AppendFrameTimes(json, "raid_delta", raidFramesDelta);
+            }
+            else
+            {
+                json.Value("raid_total", (string)null).Value("raid_delta", (string)null);
+            }
             json.EndObject()
                 .BeginArray("mods");
             foreach (ModRow mod in mods)
@@ -621,14 +677,16 @@ namespace ModProfiler.UI
                     .ValueOrNull("calls_per_frame_delta", mod.HasDelta ? mod.CallsPerFrameDelta : double.NaN, 4)
                     .Value("exceptions", mod.Exceptions)
                     .ValueOrNull("exceptions_delta", mod.HasDelta ? mod.ExceptionsDelta : double.NaN, 0)
-                    .ValueOrNull("alloc_bytes", ModHeapValue(mod.Bytes), 0)
-                    .ValueOrNull("alloc_bytes_delta", mod.HasDelta ? ModHeapValue(mod.BytesDelta) : double.NaN, 0)
+                    .ValueOrNull("alloc_bytes", mod.Bytes, 0)
+                    .ValueOrNull("alloc_bytes_delta", mod.HasDelta ? mod.BytesDelta : double.NaN, 0)
                     .Value("self_ms", mod.SelfMs, 3)
                     .Value("self_ms_per_frame", mod.SelfMsPerFrame, 5)
                     .ValueOrNull("self_ms_delta", mod.HasDelta ? mod.SelfMsDelta : double.NaN, 3)
                     .ValueOrNull("self_ms_per_frame_delta", mod.HasDelta ? mod.SelfMsPerFrameDelta : double.NaN, 5)
-                    .ValueOrNull("alloc_self_bytes", ModHeapValue(mod.SelfBytes), 0)
-                    .ValueOrNull("alloc_self_bytes_delta", mod.HasDelta ? ModHeapValue(mod.SelfBytesDelta) : double.NaN, 0)
+                    .Value("self_ms_off_thread", mod.SelfOffMs, 3)
+                    .ValueOrNull("self_ms_off_thread_delta", mod.HasDelta ? mod.SelfOffMsDelta : double.NaN, 3)
+                    .ValueOrNull("alloc_self_bytes", mod.SelfBytes, 0)
+                    .ValueOrNull("alloc_self_bytes_delta", mod.HasDelta ? mod.SelfBytesDelta : double.NaN, 0)
                 .EndObject();
             }
             json.EndArray()
@@ -640,7 +698,12 @@ namespace ModProfiler.UI
                     .Value("time_iso", spike.When.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture))
                     .Value("frame", spike.Frame)
                     .Value("seconds", spike.Seconds, 3)
-                    .Value("frame_ms", spike.FrameMs, 1)
+                    .Value("frame_ms", spike.FrameMs, 1);
+                if (spike.InRaid.HasValue)
+                    json.Value("in_raid", spike.InRaid.Value);
+                else
+                    json.Value("in_raid", (string)null);
+                json
                     .Value("gc", spike.Gc)
                     .ValueOrNull("mods_gc_ms", spike.ModGcMs, 2)
                     .ValueOrNull("mods_gc_gen", spike.ModGcGen >= 0 ? spike.ModGcGen : double.NaN, 0);
@@ -669,9 +732,11 @@ namespace ModProfiler.UI
                 foreach (ProfilerCore.SpikeContributor top in spike.Top)
                     json.BeginObject()
                         .Value("mod", top.Mod)
-                        .Value("ms", top.Ms, 2)
+                        .Value("ms", top.AllThreadsMs, 2)
+                        .Value("ms_main_thread", top.Ms, 2)
                         .Value("method", top.Method)
-                        .Value("method_ms", top.MethodMs, 2)
+                        .Value("method_ms", top.MethodAllThreadsMs, 2)
+                        .Value("method_ms_main_thread", top.MethodMs, 2)
                     .EndObject();
                 json.EndArray().EndObject();
             }
@@ -735,10 +800,6 @@ namespace ModProfiler.UI
                 .ValueOrNull("gpu_ms", limit.GpuFrames > 0L ? limit.Sum.GpuMs / limit.GpuFrames : double.NaN, 3)
                 .EndObject();
         }
-
-        private static double ModHeapValue(double value) => GcHeapSource.ModHeapIsSeparate ? value : double.NaN;
-
-        private static double RuntimeValue(double value) => RuntimeCosts.Available ? value : double.NaN;
 
         private static double RaidValue(double value) => RaidProbe.Available ? value : double.NaN;
 

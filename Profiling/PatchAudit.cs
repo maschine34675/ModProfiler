@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using ModProfiler.UI;
@@ -21,6 +22,69 @@ namespace ModProfiler.Profiling
         {
             internal string Target;
             internal List<string> Mods;
+        }
+        private static MethodBase[] look;
+        private static int lookNext;
+        private static int lookCount;
+        private static readonly HashSet<MethodBase> Fresh = new HashSet<MethodBase>();
+        internal static bool LookUnderWay => look != null;
+        internal static int NewPatchMethods(HashSet<MethodBase> seen, Func<MethodInfo, bool> counts, bool remember)
+        {
+            look = null;
+            if (!LookStep(seen, counts, int.MaxValue, out int count))
+                return -1;
+            if (remember)
+                seen.UnionWith(Fresh);
+            return count;
+        }
+        internal static bool LookStep(HashSet<MethodBase> seen, Func<MethodInfo, bool> counts, int budget, out int count)
+        {
+            count = 0;
+            try
+            {
+                if (look == null)
+                {
+                    IEnumerable<MethodBase> patched = HarmonyLib.Public.Patching.PatchManager.GetPatchedMethods();
+                    look = patched as MethodBase[] ?? patched.ToArray();
+                    lookNext = 0;
+                    lookCount = 0;
+                    Fresh.Clear();
+                }
+                int end = budget < look.Length - lookNext ? lookNext + budget : look.Length;
+                for (; lookNext < end; lookNext++)
+                {
+                    PatchInfo info = HarmonyLib.Public.Patching.PatchManager.GetPatchInfo(look[lookNext]);
+                    if (info == null)
+                        continue;
+                    lookCount += Unseen(info.prefixes, seen, counts);
+                    lookCount += Unseen(info.postfixes, seen, counts);
+                    lookCount += Unseen(info.finalizers, seen, counts);
+                }
+                if (lookNext < look.Length)
+                    return false;
+                look = null;
+                count = lookCount;
+                return true;
+            }
+            catch (Exception)
+            {
+                look = null;
+                return false;
+            }
+        }
+
+        private static int Unseen(Patch[] patches, HashSet<MethodBase> seen, Func<MethodInfo, bool> counts)
+        {
+            int count = 0;
+            for (int i = 0; i < patches.Length; i++)
+            {
+                MethodInfo method = patches[i].PatchMethod;
+                if (method == null || seen.Contains(method) || !Fresh.Add(method))
+                    continue;
+                if (counts(method))
+                    count++;
+            }
+            return count;
         }
 
         internal readonly List<Rewrite> Rewrites = new List<Rewrite>();

@@ -20,6 +20,9 @@ namespace ModProfiler.Profiling
         internal static double MeasuredSeconds;
         internal static long SkippedFrames;
         internal static long RaidFrames;
+        internal static readonly RaidLog Raids = new RaidLog();
+        internal static long SpikeCount;
+        internal static long RaidSpikeCount;
         internal static int ResetCount;
         internal static int RescanCount;
         internal static int GcCollectionsAtReset;
@@ -28,6 +31,8 @@ namespace ModProfiler.Profiling
         internal static long ExportFrames;
         internal static double ExportSeconds;
         internal static long ExportRaidFrames;
+        internal static long ExportSpikeCount;
+        internal static long ExportRaidSpikeCount;
         internal static long ExportModAllocBytes;
         internal static string ExportFile;
         internal static bool ResetSinceExport = true;
@@ -49,6 +54,7 @@ namespace ModProfiler.Profiling
 
         internal static readonly float[] FrameMsWindow = new float[WindowSize];
         internal static readonly FrameTimeHistogram FrameTimes = new FrameTimeHistogram();
+        internal static readonly FrameTimeHistogram RaidFrameTimes = new FrameTimeHistogram();
         private static readonly double[] StageMs = new double[StageTimes.Count + 1];
         internal static readonly FrameLimit Limit = new FrameLimit(WindowSize);
         private static readonly FrameLimit.Timing[] timings = new FrameLimit.Timing[FrameTimings.Max];
@@ -86,6 +92,28 @@ namespace ModProfiler.Profiling
             FramesObserved > 0 ? Sum(MainSelfWindow, FramesObserved) * MsPerTick / FramesObserved : 0.0;
         internal static double ProfiledOffMs =>
             FramesObserved > 0 ? Sum(OffSelfWindow, FramesObserved) * MsPerTick / FramesObserved : 0.0;
+        private static double GameMainMs
+        {
+            get
+            {
+                ModStats game = Instrumenter.VanillaMod;
+                return game != null && FramesObserved > 0
+                    ? Sum(game.MainSelfWindow, FramesObserved) * MsPerTick / FramesObserved
+                    : 0.0;
+            }
+        }
+        private static double GameOffMs
+        {
+            get
+            {
+                ModStats game = Instrumenter.VanillaMod;
+                return game != null && FramesObserved > 0
+                    ? (Sum(game.SelfWindow, FramesObserved) - Sum(game.MainSelfWindow, FramesObserved)) * MsPerTick / FramesObserved
+                    : 0.0;
+            }
+        }
+        internal static double ModsMainMs => Math.Max(0.0, ProfiledMainMs - GameMainMs);
+        internal static double ModsOffMs => Math.Max(0.0, ProfiledOffMs - GameOffMs);
         internal static long TotalMainSelfTicks;
         internal static long TotalOffSelfTicks;
 
@@ -126,15 +154,26 @@ namespace ModProfiler.Profiling
                 lastModGen2 = GcHeapSource.ModCollections(2);
                 RuntimeCosts.Prime();
                 Raid.Forget();
+                Raids.Resume();
             }
         }
 
         private static readonly RaidTracker Raid = new RaidTracker();
         private static readonly Func<RaidPhase> ClassifyWorld = RaidProbe.Classify;
+        private static readonly Func<string> AskMap = RaidProbe.Map;
+        private static readonly Func<long> AskWorldId = RaidProbe.WorldId;
+        private static bool lastFrameInRaid;
+        internal static bool RaidUnscanned =>
+            !Instrumenter.ScannedInRaid
+            && RaidProbe.World() != 0L && RaidProbe.Classify() == RaidPhase.Running;
         private static void CountRaidFrame()
         {
-            if (Raid.Feed(RaidProbe.World(), ClassifyWorld))
-                RaidFrames++;
+            long world = RaidProbe.World();
+            lastFrameInRaid = Raid.Feed(world, ClassifyWorld);
+            if (!lastFrameInRaid)
+                return;
+            RaidFrames++;
+            Raids.Count(world, TotalFrames, AskMap, AskWorldId);
         }
         internal static bool DiscardNextFlush;
 
@@ -182,26 +221,23 @@ namespace ModProfiler.Profiling
             int modGen1 = 0;
             int modGen2 = 0;
             bool modGcBackground = false;
-            if (GcHeapSource.ModHeapIsSeparate)
+            ModHeapMb = GcHeapSource.ModUsedBytes() / 1_000_000.0;
+            long modAllocNow = GcHeapSource.ModAllocatedBytes();
+            modAllocBytes = Math.Max(0L, modAllocNow - lastModAllocBytes);
+            lastModAllocBytes = modAllocNow;
+            int modCount = GcHeapSource.ModCollections();
+            modCollections = modCount - ModGcCount;
+            ModGcCount = modCount;
+            if (modCollections != 0)
             {
-                ModHeapMb = GcHeapSource.ModUsedBytes() / 1_000_000.0;
-                long modAllocNow = GcHeapSource.ModAllocatedBytes();
-                modAllocBytes = Math.Max(0L, modAllocNow - lastModAllocBytes);
-                lastModAllocBytes = modAllocNow;
-                int modCount = GcHeapSource.ModCollections();
-                modCollections = modCount - ModGcCount;
-                ModGcCount = modCount;
-                if (modCollections != 0)
-                {
-                    int gen1 = GcHeapSource.ModCollections(1);
-                    int gen2 = GcHeapSource.ModCollections(2);
-                    modGen1 = gen1 - lastModGen1;
-                    modGen2 = gen2 - lastModGen2;
-                    lastModGen1 = gen1;
-                    lastModGen2 = gen2;
-                    if (modGen2 > 0)
-                        modGcBackground = RuntimeCosts.FullCollectionInBackground();
-                }
+                int gen1 = GcHeapSource.ModCollections(1);
+                int gen2 = GcHeapSource.ModCollections(2);
+                modGen1 = gen1 - lastModGen1;
+                modGen2 = gen2 - lastModGen2;
+                lastModGen1 = gen1;
+                lastModGen2 = gen2;
+                if (modGen2 > 0)
+                    modGcBackground = RuntimeCosts.FullCollectionInBackground();
             }
             RuntimeCosts.Sample(out double modGcMs, out double jitMs, out double gameGcMs);
             int gcDelta = gc - lastRateGcCount;
@@ -269,6 +305,8 @@ namespace ModProfiler.Profiling
             pendingFixedSteps = 0;
             MeasuredSeconds += frameMs / 1000.0;
             FrameTimes.Record(frameMs);
+            if (lastFrameInRaid)
+                RaidFrameTimes.Record(frameMs);
 
             double windowSeconds = Sum(FrameMsWindow, FramesObserved) / 1000.0;
             if (windowSeconds > 0.0)
@@ -286,15 +324,12 @@ namespace ModProfiler.Profiling
                 && frameMs >= threshold && frameMs >= AverageFrameMs() * 1.5f)
             {
                 CaptureSpike(slot, frameMs, gcRan, stagesValid);
-                if (RuntimeCosts.Available)
-                {
-                    SpikeEntry spike = Spikes[Spikes.Count - 1];
-                    spike.ModGcMs = modGcMs;
-                    spike.ModGcGen = modGen2 > 0 ? 2 : modGen1 > 0 ? 1 : modCollections > 0 ? 0 : -1;
-                    spike.ModGcBackground = modGcBackground;
-                    spike.JitMs = jitMs;
-                    spike.GameGcMs = gameGcMs;
-                }
+                SpikeEntry spike = Spikes[Spikes.Count - 1];
+                spike.ModGcMs = modGcMs;
+                spike.ModGcGen = modGen2 > 0 ? 2 : modGen1 > 0 ? 1 : modCollections > 0 ? 0 : -1;
+                spike.ModGcBackground = modGcBackground;
+                spike.JitMs = jitMs;
+                spike.GameGcMs = gameGcMs;
                 Spikes[Spikes.Count - 1].Middle = previousFlush + (flushedAt - previousFlush) / 2;
             }
         }
@@ -362,6 +397,7 @@ namespace ModProfiler.Profiling
             internal long Frame;
             internal double Seconds;
             internal float FrameMs;
+            internal bool? InRaid;
             internal bool Gc;
             internal double ModGcMs = double.NaN;
             internal int ModGcGen = -1;
@@ -378,8 +414,10 @@ namespace ModProfiler.Profiling
         {
             internal string Mod;
             internal double Ms;
+            internal double AllThreadsMs;
             internal string Method;
             internal double MethodMs;
+            internal double MethodAllThreadsMs;
         }
         internal static readonly List<SpikeEntry> Spikes = new List<SpikeEntry>();
 
@@ -387,24 +425,23 @@ namespace ModProfiler.Profiling
         {
             var mods = new List<ModStats>();
             for (int i = 0; i < Mods.Count; i++)
-                if (Mods[i].SelfWindow[slot] * MsPerTick >= 0.05)
+                if (Mods[i].MainSelfWindow[slot] * MsPerTick >= 0.05)
                     mods.Add(Mods[i]);
-            mods.Sort((a, b) => b.SelfWindow[slot].CompareTo(a.SelfWindow[slot]));
+            mods.Sort((a, b) => b.MainSelfWindow[slot].CompareTo(a.MainSelfWindow[slot]));
             if (mods.Count > 3)
                 mods.RemoveRange(3, mods.Count - 3);
             var contributors = new List<SpikeContributor>(mods.Count);
             foreach (ModStats mod in mods)
             {
-                MethodStats top = null;
-                for (int k = 0; k < mod.Methods.Count; k++)
-                    if (top == null || mod.Methods[k].SelfWindow[slot] > top.SelfWindow[slot])
-                        top = mod.Methods[k];
+                MethodStats top = mod.TopOfFrame(slot);
                 contributors.Add(new SpikeContributor
                 {
                     Mod = mod.Name,
-                    Ms = mod.SelfWindow[slot] * MsPerTick,
+                    Ms = mod.MainSelfWindow[slot] * MsPerTick,
+                    AllThreadsMs = mod.SelfWindow[slot] * MsPerTick,
                     Method = top?.DisplayName,
-                    MethodMs = top != null ? top.SelfWindow[slot] * MsPerTick : 0.0,
+                    MethodMs = top != null ? top.MainSelfAt(slot) * MsPerTick : 0.0,
+                    MethodAllThreadsMs = top != null ? top.SelfWindow[slot] * MsPerTick : 0.0,
                 });
             }
 
@@ -416,10 +453,14 @@ namespace ModProfiler.Profiling
                 Frame = TotalFrames,
                 Seconds = MeasuredSeconds,
                 FrameMs = frameMs,
+                InRaid = RaidProbe.Available ? lastFrameInRaid : (bool?)null,
                 Gc = gcRan,
                 Top = contributors,
                 Stages = stagesValid ? (double[])StageMs.Clone() : null,
             });
+            SpikeCount++;
+            if (lastFrameInRaid)
+                RaidSpikeCount++;
             if (Spikes.Count > MaxSpikes)
                 Spikes.RemoveAt(0);
         }
@@ -444,7 +485,12 @@ namespace ModProfiler.Profiling
                     + "the next export starts over (reset_count goes up, its delta is since the reset)");
             ResetWindows();
             Spikes.Clear();
+            SpikeCount = 0L;
+            RaidSpikeCount = 0L;
+            Raids.Reset();
             FrameTimes.Reset();
+            RaidFrameTimes.Reset();
+            MemorySource.ResetMinima();
             Limit.Reset();
             for (int i = 0; i < Mods.Count; i++)
                 Mods[i].ResetTotals();
@@ -474,6 +520,8 @@ namespace ModProfiler.Profiling
             ExportFrames = 0L;
             ExportSeconds = 0.0;
             ExportRaidFrames = 0L;
+            ExportSpikeCount = 0L;
+            ExportRaidSpikeCount = 0L;
             ExportModAllocBytes = 0L;
             ResetSinceExport = true;
         }

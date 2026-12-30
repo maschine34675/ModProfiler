@@ -25,6 +25,7 @@ namespace ModProfiler.Profiling
             internal double P50Ms;
             internal double P95Ms;
             internal double P99Ms;
+            internal double P999Ms;
             internal double MaxMs;
             internal long[] Over;
         }
@@ -123,13 +124,14 @@ namespace ModProfiler.Profiling
             var s = new Summary { Frames = n, Over = overCounts };
             if (n <= 0)
             {
-                s.P50Ms = s.P95Ms = s.P99Ms = s.MaxMs = double.NaN;
+                s.P50Ms = s.P95Ms = s.P99Ms = s.P999Ms = s.MaxMs = double.NaN;
                 return s;
             }
             s.MaxMs = maxMs;
             s.P50Ms = Percentile(buckets, n, 0.50, maxMs);
             s.P95Ms = Percentile(buckets, n, 0.95, maxMs);
             s.P99Ms = Percentile(buckets, n, 0.99, maxMs);
+            s.P999Ms = Percentile(buckets, n, 0.999, maxMs);
             return s;
         }
         internal static double Percentile(int[] buckets, long n, double fraction, float maxMs)

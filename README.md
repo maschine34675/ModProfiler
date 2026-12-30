@@ -34,8 +34,9 @@ culprit behind performance drops without having to disable mods one by one.
 
 ## Usage
 
-- **F11** (configurable): open/close the profiler. The first activation instruments
-  all mod code and can freeze the game for a few seconds — that is normal.
+- **F11** (configurable): open/close the profiler. The first time after the game
+  started, the window opens with a notice and the game then stands still for a few
+  seconds while the profiler puts its timers on all mod code — that is normal.
 - If the [Anvil-WebOverlay](https://github.com/maschine34675/WebOverlay) library is
   installed (1.15.0 or newer), the profiler opens as **its own window on top of the
   game** (HTML UI):
@@ -56,6 +57,10 @@ culprit behind performance drops without having to disable mods one by one.
   longer reach the game UI underneath.
 - Table: one row per mod with **avg ms/frame**, **max ms**, **calls/frame**, **% frame**,
   **KB/F** (memory it allocated per frame) and **Σ ms** (accumulated since activation).
+  **Max ms** and **% frame** count the main thread only, which is what a frame is made
+  of. What a mod does on other threads runs beside the frame: it is in the average.
+  The web window says how much of it that is in the tooltip of a mod's average and at
+  the end of a method's row, the built-in window on a line under the method.
   Clicking a column header sorts. The web window additionally shows **µs/call** (average cost of a single call):
   the profiler measures its own overhead on this machine at every scan (see
   [Known limitations](#known-limitations) below), and values within twice
@@ -65,13 +70,15 @@ culprit behind performance drops without having to disable mods one by one.
   metrics and buttons also explain themselves via tooltips.
 - Clicking a mod name expands the mod's most expensive methods
   (`[H]` Harmony patch, `[U]` a method Unity calls on a component, `[C]` coroutine/async,
-  `[D]` a delegate the mod handed to the game, `[E]` the game's own). The method that
+  `[D]` a delegate the mod handed to the game, `[O]` a method that replaces one of the
+  game, of Unity or of another mod, `[E]` the game's own). The method that
   allocates most is always among them.
 - All numbers of a row are the method's **own**: the measured methods it calls are left
   out, they have rows of their own. Where that makes a difference of 0.01 ms per frame
   or more, the web window adds `incl. 0.42` at the end of the row and the IMGUI overlay
   a line under it: the time per frame with those calls. A method that calls itself
-  counts at every level in that one number.
+  counts at every level in that one number. A method that ran on other threads gets
+  `off-thread 0.42` the same way: that much of its average ran beside the frame.
 - A **▲** marker flags a mod and its method (both UIs) whose calls per frame
   keep climbing without falling back — for Update/LateUpdate that is the live instance
   count, for FixedUpdate the count per physics step. Sampled every 20 measured
@@ -92,6 +99,13 @@ culprit behind performance drops without having to disable mods one by one.
   exception passing through several measured methods counts at each of them, one
   caught inside a method counts nowhere, and an `async` method never shows one (the
   compiler stores the exception in its task instead of letting it leave).
+- The header's first line sets the mods against the frame: **mods Σ** is what the
+  measured code of all mods together takes of an average frame on the main thread,
+  with its share of the frame time in brackets — the sum of the mods' **% frame**. The
+  game's own rows are not in it: they keep their line in the table, **EFT (vanilla)**.
+  What is left of the frame is the rest of the game, mod code that has no row (see
+  [Known limitations](#known-limitations)), the graphics driver and waiting for the
+  next frame.
 - The header's second line shows the **two heaps, the game's memory and the RAM still
   available** — see [GC & heap](#gc--heap) — and its third **what limits the frame** — see
   [What limits the frame](#what-limits-the-frame). Amber ticks on the web window's
@@ -105,13 +119,22 @@ culprit behind performance drops without having to disable mods one by one.
   bound, with the kind of clean-up: `gen 0` for new objects only, `gen 1`, `gen 2` for
   the whole heap, `gen 2 bg` where .NET did that beside the mod code),
   **JIT** (compiling mod code the first time it runs) and **game GC** — and the
-  measured mods, the first with its most expensive method. Runtimes and mods are named
-  from 5 ms or a tenth of that frame on.
-  "No mod stood out" points at the engine or at unmeasured code.
+  measured mods by their time on the main thread, the first with its most expensive
+  method. Runtimes and mods are named from 5 ms or a tenth of that frame on.
+  "No mod stood out" points at the engine or at unmeasured code. Lines of frames
+  outside a raid — in the menu, the hideout or a loading screen — are dimmed.
   Hovering a line shows all of it, with the frame's top three measured mods and their
   most expensive methods; the export carries the same.
 - **Pause/Resume**: stop measuring, window stays open. **Rescan**: picks up patches
-  created later (e.g. at raid start — press it once during the raid!).
+  created later (e.g. at raid start — press it once during the raid!). The profiler
+  says when that is due. The web window's button reads **Rescan +3** when three patch
+  methods of mods — Harmony prefixes, postfixes or finalizers — are in use that no scan
+  has looked at: they have no rows yet. A patch method counts once, on however many
+  methods it sits. Other code that came late, such as a component or a callback, is
+  not in that number. Without such patches the button reads
+  **Rescan (raid)** in a raid until one scan has run in a raid, because mods hook much
+  of their raid code up only when a raid begins. The built-in window says the same in
+  its header.
   **Reset**: zero the counters. **CSV**: writes the current totals into
   `BepInEx/plugins/maschine-ModProfiler/exports/<session>/` — one folder per game
   session — as `modprofiler-<time>.csv` plus a `.meta.json` sidecar of the same
@@ -217,7 +240,10 @@ time for the graphics card that cannot be one; such a frame counts as one withou
    Unity's UI events (`OnPointerClick`, `OnDrag`, ...). A method counts as one by its
    name and its parameters, so a mod's own `OnDisable(MapView)` does not.
 3. **Coroutines & async**: `MoveNext` of the compiler-generated state machines from
-   mod assemblies.
+   mod assemblies. A method that hands out the items of a list one by one (`yield
+   return` in a method that returns `IEnumerable`) is not among them: that is a list
+   someone walks through, not a coroutine. Its items have no row of their own; their
+   time is in the measured code that walks the list, or in no row.
 4. **Delegates handed to the game**: the methods a mod has given to the game or to
    Unity as a delegate — a handler of `Application.onBeforeRender` or of a button's
    `onClick`, a callback. No patch and no message leads to them, so they would
@@ -225,7 +251,18 @@ time for the graphics card that cannot be one; such a frame counts as one withou
    `Class.Method (lambda)` and `(lambda 2)` for a lambda written inside `Method`. A scan
    finds the delegates handed over until then: press **Rescan** once in the raid for the
    later ones. Delegates that only pass between mods are not among them.
-5. **A curated set of the game's own per-frame methods**, labeled `EFT (vanilla)` —
+5. **Overrides**: the methods of a mod that replace a method of the game, of Unity or
+   of another mod, and are called through it. A bot mod built on BigBrain writes its
+   layers and actions this way, and the library asks them for every bot; a mod can
+   also give the game an operation of the player's hands or an entry of a context menu
+   of its own. No patch and no message leads to such a method, so without a row of
+   its own its time would count for the measured method around it — for a bot mod,
+   the game's own bot rows — or nowhere. Their rows are named
+   `Class.Method (override)`. Left out are methods that replace one of .NET
+   (`ToString`, `Dispose`), of the mod loader or of the libraries patches are written
+   with, methods that implement an interface, and property accessors. Turned off with
+   `Profiling/Overrides`.
+6. **A curated set of the game's own per-frame methods**, labeled `EFT (vanilla)` —
    not a mod. Five rows are messages Unity sends, or the one method that runs all bots.
    None of them is called from another, so their sum is honest:
    `EFT.GameWorldUnityTickListener.Update`, `.FixedUpdate` (which of the two runs the
@@ -241,7 +278,9 @@ time for the graphics card that cannot be one; such a frame counts as one withou
    to the total of `EFT (vanilla)`.
 
    A mod's patch on one of these methods has a row of its own under its mod and is not
-   in the game method's number.
+   in the game method's number. Neither is a mod's method that the game calls from
+   inside one of them, where that method has a row: the layers of a bot mod are not in
+   the bot rows.
    A curated method that has recorded no calls once a raid has been measured for a
    minute is named once in the log. Turned off with `Profiling/VanillaEngineMethods`.
 
@@ -253,9 +292,9 @@ time for the graphics card that cannot be one; such a frame counts as one withou
 patch, a mod's `Update` starts a coroutine step, one mod's patch sits on another mod's
 method. Each of them has a row, and each row shows only its own part: the time and the
 memory of a call, less those of the measured calls inside it. So the rows of a mod add
-up to the mod, and the mods add up to **measured Σ** in the header plus the part on
-other threads, which the header gives in brackets; the main thread's part stays inside
-the frame time. The time with the calls inside is still there: as `incl.` in the
+up to the mod, and the mods without **EFT (vanilla)** add up to **mods Σ** in the header
+plus the part on other threads, which the header gives in brackets; the main thread's
+part stays inside the frame time. The time with the calls inside is still there: as `incl.` in the
 windows and as `total_ms` in the CSV. Two things remain in a caller's own time: code no
 row times (see [Known limitations](#known-limitations)), and the small fixed cost of
 each measured call inside it.
@@ -276,10 +315,10 @@ export order:
 
 | Column | Meaning |
 |---|---|
-| `mod`, `category` | as in the table above; `category` is `Harmony` (a prefix/postfix/finalizer another mod applied), `Unity` (a method Unity calls on a component), `Coroutine` (`MoveNext` of a coroutine or async state machine), `Delegate` (a method the mod handed to the game as a delegate), or `EFT` (one of the curated `EFT (vanilla)` engine methods — see [What is measured](#what-is-measured)). |
-| `kind` | `prefix` / `postfix` / `finalizer` / `MoveNext` / `Delegate`, joined with `+` (such as `prefix+postfix`) where one patch method is attached to several originals in different roles; for `category=Unity` rows the name of the message, such as `Update`, `OnGUI`, `Awake` or `OnTriggerEnter`; for `category=EFT` rows: `WorldTick` / `WorldLate` / `PlayerVisual` / `PlayerUpdate` / `Ballistics` / `Audio` / `BotAI` / `BotAI-Goals` / `BotAI-Bots` / `BotAI-Mechanics` (see [What is measured](#what-is-measured)). |
-| `method` | `Class.Method`, the same form as the table, but without the `(prefix -> target)`, `(coroutine/async)` or `(delegate)` suffix. A lambda keeps its `(lambda)` or `(lambda 2)`, which tells it from the method it was written in. |
-| `target` | the patched original method(s) of a Harmony patch; `;`-separated when one patch method is attached to several originals. |
+| `mod`, `category` | as in the table above; `category` is `Harmony` (a prefix/postfix/finalizer another mod applied), `Unity` (a method Unity calls on a component), `Coroutine` (`MoveNext` of a coroutine or async state machine), `Delegate` (a method the mod handed to the game as a delegate), `Override` (a method that replaces one of the game, of Unity or of another mod), or `EFT` (one of the curated `EFT (vanilla)` engine methods — see [What is measured](#what-is-measured)). |
+| `kind` | `prefix` / `postfix` / `finalizer` / `MoveNext` / `Delegate` / `Override`, joined with `+` (such as `prefix+postfix`) where one patch method is attached to several originals in different roles; for `category=Unity` rows the name of the message, such as `Update`, `OnGUI`, `Awake` or `OnTriggerEnter`; for `category=EFT` rows: `WorldTick` / `WorldLate` / `PlayerVisual` / `PlayerUpdate` / `Ballistics` / `Audio` / `BotAI` / `BotAI-Goals` / `BotAI-Bots` / `BotAI-Mechanics` (see [What is measured](#what-is-measured)). |
+| `method` | `Class.Method`, the same form as the table, but without the `(prefix -> target)`, `(coroutine/async)`, `(delegate)` or `(override)` suffix. A lambda keeps its `(lambda)` or `(lambda 2)`, which tells it from the method it was written in. |
+| `target` | the patched original method(s) of a Harmony patch; `;`-separated when one patch method is attached to several originals. For `category=Override` rows the method that is replaced, such as `CustomLayer.IsActive`: its class says who calls the row. |
 | `method_token` | the method's metadata token. Unique only together with `mod` — tokens are assigned per assembly, so different mods reuse the same token. |
 | `frames` | frames this row has seen. A row added by a later Rescan has seen fewer frames than one instrumented from the start. |
 | `calls`, `total_ms` | cumulative since the last Reset. `total_ms` is the time **with** the measured methods the row calls — the windows show the own time, which is `self_ms` below. |
@@ -334,9 +373,21 @@ has both, and its frames are then a server tick rather than a rendered frame),
 lay in a running raid: from the moment the raid's clock starts, after loading and the
 countdown, until the game has unloaded the raid's world, so the time after the player
 died or left counts until then, and the menu and the hideout never do; `null` if the
-game could not be asked —, active, `headless` — whether a
+game could not be asked —, `raids` — the raids those frames lay in, the last 20 since
+the Reset: each with `map`, the map as the game names it, such as `factory4_day`
+(`null` if it did not say), `first_frame`, what `measurement.frames` stood at with
+the raid's first counted frame, and `frames`, how many of its frames were counted; a raid's
+frames follow each other without a gap, so the two say exactly which frames were
+its own; `null` if the game could not be asked —, `spike_count` — every spike since
+the Reset, of which `spikes` lists the last 200 —, `raid_spike_count` — those of them
+in a running raid; `null` if the game could not be asked —, active, `headless` — whether a
 headless capture was running — reset/rescan counts,
-instrumented method count, idle row count, patch-failure count, `not_measurable` — the
+instrumented method count, `patched_since_scan` — how many patch methods of mods (Harmony
+prefixes, postfixes and finalizers, each once) are in use that no scan has looked at and
+that so have no rows yet; 0 while `Profiling/HarmonyPatches` is off; a reason to rescan
+and measure again if it is not 0 —, `scanned_in_raid` — whether any scan since
+the game started ran in a running raid, where it finds what mods hook up when a raid
+begins; `null` if the game could not be asked —, idle row count, patch-failure count, `not_measurable` — the
 number of methods no timer can be put on, see [Known limitations](#known-limitations) —,
 GC collections since Reset, `timers_intact` — false when another mod's global Harmony
 `UnpatchAll()` has removed the profiler's own timing patches, checked on a sample of
@@ -346,7 +397,9 @@ the methods; the next Rescan reinstates them — `frame_start_drain`, see [Known
 frame-start hook also starts the first phase; or `gave_up`; see
 [Known limitations](#known-limitations)),
 `self_ms_main_thread` / `self_ms_off_thread` — the own time of all rows since the last
-Reset, by thread; the first is what the header's **measured Σ** averages —,
+Reset, by thread —, `mods_self_ms_main_thread` / `mods_self_ms_off_thread` — the same
+without the rows of `EFT (vanilla)`: all mods together, the first being what the
+header's **mods Σ** averages —,
 `overhead_floor_us_per_call` / `overhead_detour_us_per_call`, the same
 calibration numbers as the log line at each scan, `null` if calibration
 failed, and `gc_mode_enabled` / `heap_mb` / `heap_peak_mb_since_reset` /
@@ -369,33 +422,39 @@ to 150 of them; a frame in which the profiler scanned or exported is left out) �
 highest value since the game started; a Reset does not touch it),
 `process_working_set_mb` (the part in RAM right now), `system_ram_available_mb`,
 `system_commit_available_mb` (how much more Windows will let the game commit;
-allocations can fail near 0), `mono_heap_mb` (the game's heap including its free
+allocations can fail near 0), `system_ram_available_min_mb` /
+`system_commit_available_min_mb` (the least of each since the last Reset, read once a
+second while measuring and for every export), `mono_heap_mb` (the game's heap including its free
 blocks, `heap_mb` being the part in use) and `unity_reserved_mb`
 (what Unity's own allocator has reserved), all in MB of 1,000,000 bytes and `null`
 where the source gives nothing),
-`delta` (`since`, which is `export` or `reset`, `frames`, `seconds`, `raid_frames` and
-`mods_alloc_bytes` — the two counters of `measurement` over the delta's frames —,
-`previous_file` and `valid`), `frame_limit` (what the frames since the last Reset waited for: `frames`,
+`delta` (`since`, which is `export` or `reset`, `frames`, `seconds`, `raid_frames`,
+`spike_count`, `raid_spike_count` and `mods_alloc_bytes` — the counters of `measurement` over the delta's
+frames —, `previous_file` and `valid`), `frame_limit` (what the frames since the last Reset waited for: `frames`,
 `limited_by` with the number of frames per limit — `main_thread`, `render_thread`,
 `gpu`, `frame_cap`, `balanced`, `unknown` —, `frame_cap_vsync` and
 `frame_cap_fps_limit`, the `frame_cap` frames that VSync and that the game's frame rate
 limit held back (the rest: neither was set), and the average `main_thread_ms`,
 `render_thread_ms` and `gpu_ms`, see [What limits the frame](#what-limits-the-frame);
 `null` if Unity gave no times), `frame_times` (how the frame times are spread: `total`
-since the last Reset and `delta` over the delta's frames, each with `frames`, `p50_ms`, `p95_ms`,
-`p99_ms`, `max_ms` and `over_33ms` / `over_50ms` / `over_100ms` — the number of
+since the last Reset and `delta` over the delta's frames, then `raid_total` and
+`raid_delta` for those of these frames that lay in a running raid, each with `frames`, `p50_ms`, `p95_ms`,
+`p99_ms`, `p999_ms`, `max_ms` and `over_33ms` / `over_50ms` / `over_100ms` — the number of
 frames that took more than 33, 50 or 100 ms; see below), `mods` (one entry per mod, see below), `spikes` (the last 200 entries of
 the spike log, each with `frame` and `seconds` — what `measurement.frames` and
 `measurement.seconds` stood at when it happened, which tells the spikes between two
-exports from the others —, its `frame_ms`, its `gc` flag — a collection of the game's heap ended in it —, `mods_gc_ms` (cleaning up the
+exports from the others —, its `frame_ms`, `in_raid` — whether the frame lay in a running raid, as `raid_frames` counts them; `null` if the game could not be asked —, its `gc` flag — a collection of the game's heap ended in it —, `mods_gc_ms` (cleaning up the
 mods' heap, at most), `mods_gc_gen` (the oldest generation that clean-up reached, 0 to
 2, `null` without one) and `mods_gc_background` (for generation 2: whether .NET did it
 beside the mod code instead of stopping it; `null` otherwise), `jit_ms` and `game_gc_ms`, the `main_thread_ms`,
 `render_thread_ms` and `gpu_ms` each was busy with it (`null` for a spike in the last
-few frames before the export, `gpu_ms` also where Unity gave no time), and its top contributors under `top` — each with
-`mod` and `ms`, the mod's own time in that frame on every thread; every contributor also
-carries its own most expensive `method` and `method_ms` in that frame, both as own time; the web window shows the
-latest 20; `time` is the clock time as the window shows it, `time_iso` the same
+few frames before the export, `gpu_ms` also where Unity gave no time), and its top contributors under `top` — the
+mods that took most of the frame, which is their own time on the main thread: each with
+`mod`, `ms_main_thread`, that time, and `ms`, the mod's own time in that frame on every
+thread (work on other threads runs beside the frame, and a call there is booked whole
+into the frame it ends in); every contributor also carries the `method` of the mod that
+took most of the frame, with `method_ms_main_thread` and `method_ms` the same two ways,
+both as own time; the web window shows the latest 20 with their main-thread times; `time` is the clock time as the window shows it, `time_iso` the same
 with date and milliseconds, to find the spike in `LogOutput.log`; `stages` splits
 the spike's `frame_ms` by Unity player-loop phase: `early_update_ms`,
 `fixed_update_ms`, `pre_update_ms`, `update_ms`, `pre_late_update_ms`,
@@ -422,8 +481,12 @@ until a scan has looked at the Harmony patches — never while
 scanned or exported is left out, so `frames` can be a few lower than the delta's.
 The percentiles come from steps of 0.5 ms up to 100 ms and of 10 ms up to 2 s, so
 below 100 ms they are exact to about half a millisecond; `max_ms` and the `over_`
-counts are exact. A loading screen measured during a headless capture counts as
-well; one frame of a raid load can take several seconds and then sets `max_ms`.
+counts are exact. `p999_ms` is the time one frame in a thousand exceeds; with fewer
+than a thousand frames it is `max_ms`. `total` and `delta` count the menu, the hideout
+and the loading screens as well, as far as they were measured; one frame of a raid load
+can take several seconds and then sets `max_ms`. `raid_total` and `raid_delta` leave
+those out: they count the frames `raid_frames` counts, so they are the ones to judge
+stutter in a raid by, and `null` if the game could not be asked.
 With no frames, the percentiles and `max_ms` are `null`.
 
 `mods` is the CSV added up per mod, by the CSV's own rules, so a per-mod number
@@ -442,7 +505,10 @@ These sums take each row with the measured methods it calls, like the CSV column
 they come from. The mod's own time and memory are in `self_ms`, `self_ms_per_frame`,
 `self_ms_delta`, `self_ms_per_frame_delta`, `alloc_self_bytes` and
 `alloc_self_bytes_delta`, added up over all of its rows, the nested ones included:
-these are the numbers the windows show, and they add up over all mods. The
+these are the numbers the windows show, and they add up over all mods.
+`self_ms_off_thread` and `self_ms_off_thread_delta` are the part of `self_ms` and
+`self_ms_delta` that ran on other threads: beside the frame, so it did not lengthen
+one. The
 window's own averages and peaks are not in it: they cover the last 150 frames
 only and would not match an interval of any other length.
 
@@ -608,8 +674,11 @@ For a script reading it:
   flagged `rare-heavy`.
 - **Off-thread work** (async continuations, worker threads) is counted separately
   per row — `off_thread_calls` and `off_thread_ms` in the CSV export — and excluded
-  from `max_ms_in_frame`, so a worker-thread call that runs for several seconds
-  across many frames does not look like a single frame's stall.
+  from `max_ms_in_frame`, from **max ms** and **% frame** in the windows and from the
+  choice of a spike's contributors, so a worker-thread call that runs for several
+  seconds across many frames does not look like a single frame's stall. A mod's
+  average and its `self_ms` do contain it; `self_ms_off_thread` per mod in the sidecar
+  says how much of it that is.
 - **Spike contributors** are matched to their frame by collecting the measurements at
   the very start of each frame, from a hook in Unity's player loop. If another mod
   resets the player loop so that the hook cannot stay, the profiler collects in its own
@@ -639,6 +708,14 @@ For a script reading it:
 - **Delegates** are found at a scan, and only those a mod has handed to the game by
   then. A handler registered later has no row until the next Rescan, and its time
   stays in whatever measured code calls it, or in no row at all.
+- **Not every way into a mod has a row.** Besides patches, Unity's messages,
+  coroutines, delegates and overrides, the game or another mod can call a mod through
+  an interface the mod implements, or through a property it replaces. Such code has
+  no row: its time stays in whatever measured code calls it, or in no row at all. The
+  same goes for an override that returns a narrower type than the method it replaces,
+  which is not recognised as one. And the row of a method that returns a list it
+  hands out item by item (`yield return`) times the making of that list, not its
+  items.
 - The **instrumentation persists until the game is restarted**: even with the window
   closed or paused, all captured methods keep their (small) Harmony detour;
   only the timing itself is skipped. For before/after measurements of other mods,
@@ -729,6 +806,7 @@ In the order the F12 menu shows them:
 | `Profiling/MonoBehaviours` | on | Measure the methods Unity calls on the mods' components: `Update`/`FixedUpdate`/`LateUpdate`/`OnGUI`, `Awake`/`Start`/`OnEnable`/`OnDisable`/`OnDestroy`, and the render, physics and UI event messages. |
 | `Profiling/CoroutinesAndAsync` | on | Measure coroutine and async state machine steps. |
 | `Profiling/Delegates` | on | Measure the methods mods have handed to the game as delegates, such as event handlers and callbacks. |
+| `Profiling/Overrides` | on | Measure the methods of mods that replace a method of the game, of Unity or of another mod and are called through it, such as the layers and actions of a bot mod built on BigBrain. |
 | `Profiling/IncludeSptCorePlugins` | on | Also profile the SPT core plugins. |
 | `Profiling/VanillaEngineMethods` | on | Measure the curated `EFT (vanilla)` engine methods — see [What is measured](#what-is-measured). |
 
@@ -747,28 +825,17 @@ writes both) is the most useful attachment for anything about the numbers themse
 
 ## Build
 
-The sources build for both SPT versions. The project in the root folder is the SPT 4.1
-one, `Spt50/ModProfiler50.csproj` compiles the same sources for SPT 5.0 together with
-the few files that exist only there:
-
 ```
 dotnet build Spt50/ModProfiler50.csproj -c Release
-dotnet build -c Release
 ```
 
-Both write their zip to `dist/`, named for the SPT version. The 5.0 project gets its
+This writes the zip to `dist/`, named for the SPT version. The project gets its
 references from NuGet, except two DLLs of an SPT 5.0 install with Anvil-WebOverlay: it
-looks for one next to the 4.1 install (`-p:SPT50Path=...` for another place), and copies
-nothing there unless told to with `-p:Deploy50=true`.
+looks for that install in a folder named `SPT50` next to the SPT folder whose
+`Development` folder holds the checkout (`-p:SPT50Path=...` for another place), and
+copies nothing there unless told to with `-p:Deploy50=true`.
 
-The 4.1 project resolves BepInEx, Harmony and the Unity assemblies through relative
-paths two levels up, so the checkout has to sit inside an SPT 4.1 installation — clone it
-as `<your SPT folder>/Development/ModProfiler`, or adjust the `HintPath`s — with
-Anvil-WebOverlay installed. It copies the DLL to
-`..\..\BepInEx\plugins\maschine-ModProfiler\`; pass `-p:SkipDeploy=true` to build
-without that.
-
-The web window is compiled against `Anvil-WebOverlay.dll` in both; it stays optional at
+The web window is compiled against `Anvil-WebOverlay.dll`; it stays optional at
 runtime.
 
 ## License and credits

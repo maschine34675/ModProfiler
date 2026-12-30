@@ -8,11 +8,7 @@ using Il2CppInterop.Runtime.Attributes;
 using ModProfiler.Profiling;
 using UnityEngine;
 using UnityEngine.EventSystems;
-#if SPT50
 using Options = Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<UnityEngine.GUILayoutOption>;
-#else
-using Options = UnityEngine.GUILayoutOption[];
-#endif
 
 namespace ModProfiler.UI
 {
@@ -24,6 +20,7 @@ namespace ModProfiler.UI
             Avg,
             Max,
             Calls,
+            Percent,
             Alloc,
             Total
         }
@@ -38,6 +35,7 @@ namespace ModProfiler.UI
             internal string Category;
             internal double AvgMs;
             internal double InclusiveMs;
+            internal double OffMs;
             internal double MaxMs;
             internal double Calls;
             internal double AllocKb;
@@ -98,16 +96,15 @@ namespace ModProfiler.UI
         private Options _closeWidth;
         private GUIContent _title;
         private GUIContent _pause, _resume, _rescan, _reset, _csv, _mouse, _mouseOn, _close;
+        private GUIContent _scanNotice;
+        private int _scanIn;
         private GUIContent[] _heads;
         private GUI.WindowFunction _drawWindow;
         internal static bool IsOpen { get; private set; }
         internal static int HotkeyFrame { get; private set; } = -1;
-
-#if SPT50
         public ProfilerWindow(IntPtr pointer) : base(pointer)
         {
         }
-#endif
 
         private void Start()
         {
@@ -134,7 +131,15 @@ namespace ModProfiler.UI
             if (!_visible)
                 return;
 
+            if (_scanIn > 0)
+            {
+                if (--_scanIn == 0)
+                    FirstScan();
+                return;
+            }
+
             UpdateEventSystemSuppression();
+            Instrumenter.WatchPatches();
 
             if (Time.unscaledTime >= _nextRefresh)
             {
@@ -206,21 +211,38 @@ namespace ModProfiler.UI
             if (_visible)
             {
                 _visible = IsOpen = false;
+                _scanIn = 0;
                 ProfilerCore.SetActive(false);
                 SetMouseMode(false);
                 RestoreEventSystem();
                 return;
             }
 
+            _visible = IsOpen = true;
+            if (!ProfilerCore.Instrumented)
+            {
+                _scanIn = ScanAfterFrames;
+                return;
+            }
+            StartMeasuring();
+        }
+        private const int ScanAfterFrames = 4;
+
+        private void FirstScan()
+        {
             if (!ProfilerCore.Instrumented)
             {
                 Plugin.Log.LogInfo("first activation - instrumenting all mod code, this can take a moment...");
                 Instrumenter.InstrumentAll();
             }
+            StartMeasuring();
+        }
+
+        private void StartMeasuring()
+        {
             if (!ProfilerCore.Active)
                 ProfilerCore.ResetWindows();
             ProfilerCore.SetActive(true);
-            _visible = IsOpen = true;
             _nextRefresh = 0f;
         }
 
@@ -245,7 +267,7 @@ namespace ModProfiler.UI
                     AllocKb = mod.WindowKbPerFrame(frames),
                     TotalMs = mod.TotalSelfTicks * ProfilerCore.MsPerTick
                 };
-                row.Percent = frameAvgMs > 0.0 ? row.AvgMs / frameAvgMs * 100.0 : 0.0;
+                row.Percent = frameAvgMs > 0.0 ? mod.WindowMainAvgMs(frames) / frameAvgMs * 100.0 : 0.0;
 
                 foreach (MethodStats m in mod.Methods)
                     if (m.Growth != null && m.Growth.Growing)
@@ -271,6 +293,7 @@ namespace ModProfiler.UI
                             Category = m.Category,
                             AvgMs = m.WindowAvgMs(frames),
                             InclusiveMs = m.WindowInclusiveMs(frames),
+                            OffMs = m.WindowOffMs(frames),
                             MaxMs = m.WindowMaxMs(frames),
                             Calls = m.WindowCallsPerFrame(frames),
                             AllocKb = m.WindowKbPerFrame(frames),
@@ -298,29 +321,33 @@ namespace ModProfiler.UI
 
             double fps = frameAvgMs > 0.0 ? 1000.0 / frameAvgMs : 0.0;
             TimeSpan measured = TimeSpan.FromSeconds(ProfilerCore.MeasuredSeconds);
-            double profiledOffMs = ProfilerCore.ProfiledOffMs;
+            double modsMs = ProfilerCore.ModsMainMs;
+            double modsOffMs = ProfilerCore.ModsOffMs;
+            int newPatches = Instrumenter.PatchedSinceScan();
             _header = new GUIContent(
-                $"Frame Ø {frameAvgMs:F1} ms ({fps:F0} FPS)  |  measured code Σ {ProfilerCore.ProfiledMainMs:F2} ms/frame" +
-                (profiledOffMs >= 0.01 ? $" (+{profiledOffMs:F2} ms on other threads)" : "") + "  |  " +
-                $"{ProfilerCore.StatsByMethod.Count} methods, window {frames}, measured {ProfilerCore.TotalFrames:N0} frames " +
+                $"Frame Ø {frameAvgMs:F1} ms ({fps:F0} FPS)  |  mods Σ {modsMs:F2} ms/frame" +
+                (frameAvgMs > 0.0 ? $" ({modsMs / frameAvgMs * 100.0:F1} %)" : "") +
+                (modsOffMs >= 0.01 ? $" (+{modsOffMs:F2} ms on other threads)" : "") + "  |  " +
+                $"{ProfilerCore.StatsByMethod.Count} methods" +
+                (newPatches > 0 ? $" (+{newPatches} patch {(newPatches == 1 ? "method" : "methods")} without rows - Rescan)"
+                    : ProfilerCore.RaidUnscanned ? " (no scan in a raid yet - Rescan)" : "") +
+                $", window {frames}, measured {ProfilerCore.TotalFrames:N0} frames " +
                 $"/ {(int)measured.TotalMinutes}:{measured.Seconds:00}" +
                 (CsvExport.LastExportAt.HasValue ? $"  |  exported {CsvExport.LastExportAt.Value:HH:mm:ss}" : "") +
                 (ProfilerCore.PatchFailures > 0 ? $"  |  {ProfilerCore.PatchFailures} patch failures" : "") +
                 (ProfilerCore.NotMeasurableCount > 0 ? $"  |  {ProfilerCore.NotMeasurableCount} methods not measurable" : ""));
             _memory = new GUIContent(
-                (GcHeapSource.ModHeapIsSeparate ? "game: " : "") +
+                "game: " +
                 $"GC {(ProfilerCore.GcModeEnabled ? "on" : "off")}" +
                 (ProfilerCore.GcModeEnabled ? $" {ProfilerCore.GcPerSecond:F1}/s" : "") +
-                (GcHeapSource.ModHeapIsSeparate ? ", " : "  |  ") +
+                ", " +
                 (double.IsNaN(ProfilerCore.HeapMb) ? "heap n/a"
                     : $"heap {ProfilerCore.HeapMb:F0} MB (peak {ProfilerCore.HeapPeakMb:F0})") +
                 (GcHeapSource.Available
-                    ? $", alloc {ProfilerCore.AllocMbS:F1} MB/s" + (GcHeapSource.PerThreadCounter ? "" : " (heap delta)")
+                    ? $", alloc {ProfilerCore.AllocMbS:F1} MB/s (heap delta)"
                     : ", alloc rate n/a") +
-                (GcHeapSource.ModHeapIsSeparate
-                    ? $"  |  mods: GC {ProfilerCore.ModGcPerMinute:F1}/min (up to {ProfilerCore.ModGcPauseMaxMs:F0} ms), heap {ProfilerCore.ModHeapMb:F0} MB, " +
-                      $"alloc {ProfilerCore.ModAllocMbS:F1} MB/s"
-                    : "") +
+                $"  |  mods: GC {ProfilerCore.ModGcPerMinute:F1}/min (up to {ProfilerCore.ModGcPauseMaxMs:F0} ms), heap {ProfilerCore.ModHeapMb:F0} MB, " +
+                $"alloc {ProfilerCore.ModAllocMbS:F1} MB/s" +
                 ProcessText() +
                 (ProfilerCore.CaptureHeld ? "  |  headless capture running (Capture/Headless)" : ""));
             string limit = LimitText();
@@ -342,20 +369,19 @@ namespace ModProfiler.UI
             if (m.InclusiveMs - m.AvgMs >= 0.01)
                 m.Notes.Add(new GUIContent($"            {m.InclusiveMs:F3} ms with the measured methods it calls, which have rows of their own" +
                                            " (a method that calls itself counts at every level here)"));
+            if (m.OffMs >= 0.01)
+                m.Notes.Add(new GUIContent($"            {m.OffMs:F3} ms of it on other threads, beside the frame: not in Max ms"));
             if (m.NestedUnder != null)
                 m.Notes.Add(new GUIContent($"            runs inside {m.NestedUnder}, whose row is shown without this one's time"));
         }
         [HideFromIl2Cpp]
         private static GUIContent[] Cells(string name, string avg, string max, string calls, string percent, string alloc, string total)
         {
-            var cells = new List<GUIContent>(7)
+            return new[]
             {
-                new GUIContent(name), new GUIContent(avg), new GUIContent(max), new GUIContent(calls), new GUIContent(percent)
+                new GUIContent(name), new GUIContent(avg), new GUIContent(max), new GUIContent(calls), new GUIContent(percent),
+                new GUIContent(alloc), new GUIContent(total)
             };
-            if (GcHeapSource.ModHeapIsSeparate)
-                cells.Add(new GUIContent(alloc));
-            cells.Add(new GUIContent(total));
-            return cells.ToArray();
         }
         [HideFromIl2Cpp]
         private static string LimitText()
@@ -398,6 +424,9 @@ namespace ModProfiler.UI
                 case SortColumn.Calls:
                     cmp = (a, b) => a.Calls.CompareTo(b.Calls);
                     break;
+                case SortColumn.Percent:
+                    cmp = (a, b) => a.Percent.CompareTo(b.Percent);
+                    break;
                 case SortColumn.Alloc:
                     cmp = (a, b) => a.AllocKb.CompareTo(b.AllocKb);
                     break;
@@ -419,11 +448,7 @@ namespace ModProfiler.UI
                 return;
             EnsureStyles();
             if (_drawWindow == null)
-#if SPT50
                 _drawWindow = (Action<int>)DrawWindow;
-#else
-                _drawWindow = DrawWindow;
-#endif
             _rect = GUI.Window(WindowId, _rect, _drawWindow, _title);
         }
 
@@ -456,6 +481,8 @@ namespace ModProfiler.UI
             _mouse = new GUIContent("Mouse");
             _mouseOn = new GUIContent("Mouse ✓");
             _close = new GUIContent("X");
+            _scanNotice = new GUIContent("Looking at the code of every mod for the first time since the game started.\n" +
+                                         "The game stands still for a few seconds - it has not crashed.");
         }
 
         [HideFromIl2Cpp]
@@ -466,6 +493,13 @@ namespace ModProfiler.UI
 
         private void DrawWindow(int id)
         {
+            if (_scanIn > 0)
+            {
+                GUILayout.Label(_scanNotice, _rowStyle, _noOptions);
+                GUI.DragWindow(new Rect(0f, 0f, 100000f, 20f));
+                return;
+            }
+
             GUILayout.BeginHorizontal(_noOptions);
             bool wasEnabled = GUI.enabled;
             GUI.enabled = wasEnabled && !ProfilerCore.CaptureHeld;
@@ -514,7 +548,7 @@ namespace ModProfiler.UI
         private void DrawHeaderRow()
         {
             _heads ??= Cells(Head("Mod", SortColumn.Name), Head("Ø ms", SortColumn.Avg), Head("Max ms", SortColumn.Max),
-                Head("Calls/F", SortColumn.Calls), Head("% Frame", SortColumn.Avg), Head("KB/F", SortColumn.Alloc),
+                Head("Calls/F", SortColumn.Calls), Head("% Frame", SortColumn.Percent), Head("KB/F", SortColumn.Alloc),
                 Head("Σ ms", SortColumn.Total));
             GUIContent[] heads = _heads;
             GUILayout.BeginHorizontal(_noOptions);
@@ -523,9 +557,8 @@ namespace ModProfiler.UI
             SortButton(heads[column++], SortColumn.Avg, _numWidth);
             SortButton(heads[column++], SortColumn.Max, _numWidth);
             SortButton(heads[column++], SortColumn.Calls, _numWidth);
-            SortButton(heads[column++], SortColumn.Avg, _numWidth);
-            if (GcHeapSource.ModHeapIsSeparate)
-                SortButton(heads[column++], SortColumn.Alloc, _numWidth);
+            SortButton(heads[column++], SortColumn.Percent, _numWidth);
+            SortButton(heads[column++], SortColumn.Alloc, _numWidth);
             SortButton(heads[column], SortColumn.Total, _totalWidth);
             GUILayout.EndHorizontal();
         }

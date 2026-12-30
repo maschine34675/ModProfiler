@@ -1,10 +1,8 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using BepInEx;
 using HarmonyLib;
 using UnityEngine;
@@ -54,7 +52,7 @@ namespace ModProfiler.Profiling
                 if (Plugin.ProfileHarmonyPatches.Value)
                     ScanHarmonyPatches(stats);
                 long patchesDone = System.Diagnostics.Stopwatch.GetTimestamp();
-                if (Plugin.ProfileMonoBehaviours.Value || Plugin.ProfileCoroutines.Value)
+                if (Plugin.ProfileMonoBehaviours.Value || Plugin.ProfileCoroutines.Value || Plugin.ProfileOverrides.Value)
                     ScanTypes(stats);
                 long typesDone = System.Diagnostics.Stopwatch.GetTimestamp();
                 int delegates = Plugin.ProfileDelegates.Value ? ScanDelegates(stats) : 0;
@@ -70,6 +68,16 @@ namespace ModProfiler.Profiling
                 ProfilerCore.Instrumented = true;
                 Timers.Calibrate();
                 StageClock.LogCost();
+                patchesNoted = PatchAudit.NewPatchMethods(SeenPatchMethods, IsOfAMod,
+                    remember: Plugin.ProfileHarmonyPatches.Value) >= 0;
+                long lookStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                patchedSinceScan = patchesNoted
+                    ? Math.Max(0, PatchAudit.NewPatchMethods(SeenPatchMethods, IsOfAMod, remember: false))
+                    : 0;
+                patchedCheckedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                double lookMs = (patchedCheckedAt - lookStarted) * ProfilerCore.MsPerTick;
+                if (RaidProbe.World() != 0L && RaidProbe.Classify() == RaidPhase.Running)
+                    ScannedInRaid = true;
 
                 int added = stats.Count - before;
                 Plugin.Log.LogInfo(
@@ -85,7 +93,10 @@ namespace ModProfiler.Profiling
                     $"components {(typesDone - patchesDone) * ProfilerCore.MsPerTick:F0}, " +
                     $"delegates {(delegatesDone - typesDone) * ProfilerCore.MsPerTick:F0} ({delegates} of mods), " +
                     $"game methods {(vanillaDone - delegatesDone) * ProfilerCore.MsPerTick:F0}, " +
-                    $"wrappers {(rebuilt - vanillaDone) * ProfilerCore.MsPerTick:F0}");
+                    $"wrappers {(rebuilt - vanillaDone) * ProfilerCore.MsPerTick:F0}; " +
+                    (patchesNoted
+                        ? $"{SeenPatchMethods.Count} patch methods noted, a look for new ones costs {lookMs.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} ms"
+                        : "Harmony could not list its patches"));
                 return added;
             }
             finally
@@ -94,6 +105,53 @@ namespace ModProfiler.Profiling
                 ProfilerCore.Active = wasActive;
                 ProfilerCore.SkipNextFlush = true;
             }
+        }
+        private static readonly HashSet<MethodBase> SeenPatchMethods = new HashSet<MethodBase>();
+        private static bool patchesNoted;
+        private static int patchedSinceScan;
+        private static long patchedCheckedAt;
+        private static readonly Func<MethodInfo, bool> IsOfAMod = OfAMod;
+        private static readonly Dictionary<Assembly, bool> LateAssemblies = new Dictionary<Assembly, bool>();
+
+        private static bool OfAMod(MethodInfo method)
+        {
+            Type type = method.DeclaringType;
+            if (type == null)
+                return false;
+            Assembly asm = type.Assembly;
+            if (ModsByAssembly.ContainsKey(asm))
+                return true;
+            if (!LateAssemblies.TryGetValue(asm, out bool late))
+                LateAssemblies[asm] = late = IsLoosePluginAssembly(asm)
+                    && (Plugin.IncludeSptPlugins.Value || !IsSptAssembly(asm));
+            return late;
+        }
+        internal static bool ScannedInRaid { get; private set; }
+        internal static int PatchedSinceScan(bool now = false)
+        {
+            if (!patchesNoted || !Plugin.ProfileHarmonyPatches.Value)
+                return 0;
+            if (now)
+            {
+                int count = PatchAudit.NewPatchMethods(SeenPatchMethods, IsOfAMod, remember: false);
+                if (count >= 0)
+                    patchedSinceScan = count;
+                patchedCheckedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
+            return patchedSinceScan;
+        }
+        private const int PatchLookStep = 64;
+        internal static void WatchPatches()
+        {
+            if (!patchesNoted || !Plugin.ProfileHarmonyPatches.Value)
+                return;
+            if (!PatchAudit.LookUnderWay
+                && System.Diagnostics.Stopwatch.GetTimestamp() - patchedCheckedAt < 2 * System.Diagnostics.Stopwatch.Frequency)
+                return;
+            if (PatchAudit.LookStep(SeenPatchMethods, IsOfAMod, PatchLookStep, out int count))
+                patchedSinceScan = count;
+            if (!PatchAudit.LookUnderWay)
+                patchedCheckedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         }
         internal static bool HasTimer(MethodBase method)
         {
@@ -155,6 +213,7 @@ namespace ModProfiler.Profiling
         private static void RefreshModMap()
         {
             Assembly self = typeof(Instrumenter).Assembly;
+            LateAssemblies.Clear();
 
             foreach (PluginInfo info in Platform.Plugins)
             {
@@ -182,14 +241,18 @@ namespace ModProfiler.Profiling
             var found = new List<Assembly>();
             foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
             {
-                if (asm.IsDynamic || asm == typeof(Instrumenter).Assembly)
-                    continue;
-                string location = SafeLocation(asm);
-                if (!string.IsNullOrEmpty(location) &&
-                    location.StartsWith(BepInEx.Paths.PluginPath, StringComparison.OrdinalIgnoreCase))
+                if (IsLoosePluginAssembly(asm))
                     found.Add(asm);
             }
             return found;
+        }
+        private static bool IsLoosePluginAssembly(Assembly asm)
+        {
+            if (asm.IsDynamic || asm == typeof(Instrumenter).Assembly)
+                return false;
+            string location = SafeLocation(asm);
+            return !string.IsNullOrEmpty(location)
+                && location.StartsWith(BepInEx.Paths.PluginPath, StringComparison.OrdinalIgnoreCase);
         }
 
         private static void AddMod(Assembly asm, string name)
@@ -315,9 +378,23 @@ namespace ModProfiler.Profiling
                     found.Add(method);
             return found;
         }
+        internal static List<MethodInfo> OverridesOf(Type type)
+        {
+            if (type.IsInterface || type.ContainsGenericParameters || !MethodShape.HasForeignBase(type))
+                return NoMethods;
+            bool component = typeof(MonoBehaviour).IsAssignableFrom(type);
+            List<MethodInfo> found = null;
+            foreach (MethodInfo method in type.GetMethods(DeclaredInstance))
+            {
+                if (MethodShape.ForeignBaseOf(method) == null || (component && MethodShape.IsUnityMessage(method)))
+                    continue;
+                (found ?? (found = new List<MethodInfo>())).Add(method);
+            }
+            return found ?? NoMethods;
+        }
         internal static MethodInfo StateMachineStepOf(Type type)
         {
-            return type.IsInterface || type.ContainsGenericParameters || !IsCompilerStateMachine(type)
+            return type.IsInterface || type.ContainsGenericParameters || !MethodShape.IsCompilerStateMachine(type)
                 ? null
                 : type.GetMethod("MoveNext", DeclaredInstance, null, Type.EmptyTypes, null);
         }
@@ -342,7 +419,15 @@ namespace ModProfiler.Profiling
                 if (method != null)
                     Instrument(method, StateMachineName(type), "Coroutine", "MoveNext", null, mod, stats);
             }
+            if (Plugin.ProfileOverrides.Value)
+            {
+                foreach (MethodInfo method in OverridesOf(type))
+                    Instrument(method, OverrideName(type, method), "Override", "Override", null, mod, stats,
+                        replaces: MethodShape.ForeignBaseOf(method));
+            }
         }
+
+        private static string OverrideName(Type type, MethodInfo method) => $"{type.Name}.{method.Name} (override)";
 
         private const string GenericReason = "generic code, which Harmony cannot patch reliably";
         private static void NoteGenericType(Type type, ModStats mod)
@@ -353,9 +438,16 @@ namespace ModProfiler.Profiling
                 foreach (MethodInfo method in type.GetMethods(DeclaredInstance))
                     if (!method.IsAbstract && MethodShape.IsUnityMessage(method))
                         NoteNotMeasurable(mod, $"{type.Name}.{method.Name}", GenericReason);
-            if (Plugin.ProfileCoroutines.Value && IsCompilerStateMachine(type)
+            if (Plugin.ProfileCoroutines.Value && MethodShape.IsCompilerStateMachine(type)
                 && type.GetMethod("MoveNext", DeclaredInstance, null, Type.EmptyTypes, null) != null)
                 NoteNotMeasurable(mod, StateMachineName(type), GenericReason);
+            if (Plugin.ProfileOverrides.Value && MethodShape.HasForeignBase(type))
+            {
+                bool component = typeof(MonoBehaviour).IsAssignableFrom(type);
+                foreach (MethodInfo method in type.GetMethods(DeclaredInstance))
+                    if (MethodShape.ForeignBaseOf(method) != null && !(component && MethodShape.IsUnityMessage(method)))
+                        NoteNotMeasurable(mod, OverrideName(type, method), GenericReason);
+            }
         }
 
         private static readonly HashSet<(string, string)> NotMeasurableSeen = new HashSet<(string, string)>();
@@ -409,13 +501,6 @@ namespace ModProfiler.Profiling
                 ownerType = ownerType.DeclaringType;
             string owner = ownerType != null ? ownerType.Name + "." : "";
             return $"{owner}{PrettyStateMachineName(type.Name)} (coroutine/async)";
-        }
-        private static bool IsCompilerStateMachine(Type type)
-        {
-            if (typeof(IAsyncStateMachine).IsAssignableFrom(type))
-                return true;
-            return typeof(IEnumerator).IsAssignableFrom(type)
-                && type.IsDefined(typeof(CompilerGeneratedAttribute), false);
         }
         private static string PrettyStateMachineName(string raw)
         {
@@ -525,9 +610,9 @@ namespace ModProfiler.Profiling
                         + "raid without bots counts too), or it was inlined before the patch could attach, "
                         + "and EFT (vanilla) undercounts it.");
         }
-
         private static void Instrument(MethodBase target, string displayName, string category, string kind,
-            MethodBase original, ModStats mod, Dictionary<MethodBase, MethodStats> stats, string nestedUnder = null)
+            MethodBase original, ModStats mod, Dictionary<MethodBase, MethodStats> stats, string nestedUnder = null,
+            MethodBase replaces = null)
         {
             if (stats.TryGetValue(target, out MethodStats known))
             {
@@ -563,6 +648,7 @@ namespace ModProfiler.Profiling
 
             Patched.Add(target);
             var methodStats = new MethodStats(target, displayName, category, kind, mod, nestedUnder);
+            methodStats.Replaces = replaces;
             if (original != null)
             {
                 methodStats.Targets = new List<MethodBase> { original };

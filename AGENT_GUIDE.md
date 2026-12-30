@@ -29,11 +29,14 @@ Three things look like the result and can cover another stretch of time:
   before it. With automatic exports in between, that is the last interval and not the
   capture.
 - **The values since Reset**: every CSV column without `_delta` and the flags worked
-  out from them, the same fields in `mods[]`, `frame_times.total`, `frame_limit`,
-  `measurement.frames`, `seconds`, `raid_frames` and `avg_fps`, and the `measurement`
-  fields ending in `_since_reset` or `_max_ms_in_frame`. Starting a capture resets none
-  of them, so they also hold what the profiler measured earlier in the same game
-  session: an earlier capture, or the player's own look at the profiler window.
+  out from them, the same fields in `mods[]`, `frame_times.total` and
+  `frame_times.raid_total`, `frame_limit`, `measurement.frames`, `seconds`,
+  `raid_frames`, `raids`, `spike_count`, `raid_spike_count`, `avg_fps`, the four
+  `self_ms` sums and the two `_min_mb` values, and the `measurement` fields ending in
+  `_since_reset` or `_max_ms_in_frame`. Starting
+  a capture resets none of them, so they also hold what the profiler measured earlier
+  in the same game session: an earlier capture, or the player's own look at the
+  profiler window.
 
 The ranking of the mods can come out differently in each of the three.
 
@@ -162,9 +165,11 @@ Read both sidecars. For the standard run all of this has to hold:
 | No Reset | `measurement.reset_count` is equal in both | The counters started over during the run, and the spike list with them. The values since Reset of `stop` then cover only the time since that Reset, and every entry of its `spikes` is from that stretch. Its deltas cover the same stretch only if no export lies between the Reset and `stop`: its `delta.since` is then `reset` and its `delta.valid` false. Report that stretch as what was measured, or repeat the run. `start` can no longer be subtracted from `stop`, or from any other export after the Reset. With exports in between, see [Several exports in one capture](#several-exports-in-one-capture). |
 | No export in between | `stop.delta.valid` is true, `stop.delta.since` is `export`, and `stop.delta.previous_file` is `start.export.csv_file` | With `since` `reset`, see the row above. Otherwise another export lies in between, and the deltas of `stop` begin there: go on with [Several exports in one capture](#several-exports-in-one-capture). |
 | Same code measured | `measurement.rescan_count` and `measurement.instrumented_methods` are equal in both | A Rescan ran during the capture. If `instrumented_methods` went up, it added methods: their rows are flagged `new` in the CSV and have no deltas, `methods_new` of a mod says how many of its rows that is, and the mod's `_delta` values lack them; its values since Reset include them. If only `rescan_count` differs, nothing was added. |
+| Nothing patched later | `stop.measurement.patched_since_scan` is 0 | That many patch methods of mods (Harmony prefixes, postfixes and finalizers, each counted once) were in use at the export that no scan had looked at: mods put some patches on late, when a raid begins or a screen opens. That code has no rows; its time is in the measured method around it, or in no row. Other code that came late, such as a component or a callback, is not in the number, and it is always 0 while `Profiling/HarmonyPatches` is off. Say so, and for a complete picture repeat the run with the capture started in the situation itself, since a capture scans when it starts. |
+| The scan saw the raid's code | For a run in a raid: `stop.measurement.scanned_in_raid` is true | No scan since the game started ran in a running raid, the one at the start of the capture included. Mods hand many of their methods to the game only when a raid begins, and put patches on then: that code has no rows, and its time is in the measured method around it, or in no row. Say so, and repeat the run with the capture started in the raid. `null`: the game could not be asked, so this is not known. |
 | Something was measured | `stop.delta.frames`, `stop.delta.seconds` and `stop.frame_times.delta.frames` are above 0 | There is nothing to read. |
 | Timers in place | `measurement.timers_intact` is true in both | Another mod removed the profiler's timers at some point. The numbers are too low by an unknown amount. The export looks at a sample of the methods: false proves a loss, true does not rule out that single timers are gone. |
-| The situation that was asked for | The player stayed in it from the `running` line to the switching off: ask. For a raid the files show one part of that: `stop.delta.raid_frames` equals `stop.delta.frames`. A frame counts as raid from the moment the raid's clock starts, after loading and the countdown, until the game has unloaded the raid's world. For a run in the menu or the hideout it is 0 | For as many frames as are missing, no raid was running: loading, the countdown, the screens after a raid, the hideout or the menu. The run is then a mix; see below the table. A full count does not show that the player was alive throughout: the frames after a death or an extraction count until the world is unloaded. Which map it was and what happened there, only the player knows. If `raid_frames` is `null`, the profiler could not ask the game, and the files do not show the situation. |
+| The situation that was asked for | The player stayed in it from the `running` line to the switching off: ask. For a raid the files show one part of that: `stop.delta.raid_frames` equals `stop.delta.frames`. A frame counts as raid from the moment the raid's clock starts, after loading and the countdown, until the game has unloaded the raid's world. For a run in the menu or the hideout it is 0 | For as many frames as are missing, no raid was running: loading, the countdown, the screens after a raid, the hideout or the menu. The run is then a mix; see below the table. A full count does not show that the player was alive throughout: the frames after a death or an extraction count until the world is unloaded. Which map it was is in `stop.measurement.raids`, see [Read the result](#read-the-result); what happened there, only the player knows. If `raid_frames` is `null`, the profiler could not ask the game, and the files do not show the situation. |
 | The settings of the run | In `stop.settings_changed`: no `Profiling` entry, and `UI/SpikeThresholdMs` absent or as you expect it | A `Profiling` setting that is off leaves a whole kind of mod code unmeasured; name it. `UI/SpikeThresholdMs` 0 means that no spikes were recorded at all, and another value changes what counts as one. |
 
 Three things in the files are as they should be, although they may look wrong:
@@ -221,8 +226,11 @@ last part of the run: see
 | Which mods allocated the most memory? | `mods[].alloc_self_bytes_delta`, divided by `delta.frames` for bytes per frame or by `delta.seconds` for bytes per second. |
 | How much was allocated in all? | `delta.mods_alloc_bytes`: everything the heap of all mods took, in measured code or not. Divided by `delta.seconds` it is the average rate of the run. See [below](#how-much-of-the-allocation-the-rows-show). |
 | How fast did the game run? | The average FPS is `frame_times.delta.frames / delta.seconds`. The average frame took `1000 * delta.seconds / frame_times.delta.frames` ms. |
-| How uneven was it? | `frame_times.delta`: `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`, and the number of frames over 33, 50 and 100 ms. |
-| Which slow frames belong to the run? | The entries of `spikes` with `start.measurement.frames < frame <= stop.measurement.frames`. |
+| How uneven was it? | `frame_times.delta`: `p50_ms`, `p95_ms`, `p99_ms`, `p999_ms` (one frame in a thousand took longer; with fewer than a thousand frames it is `max_ms`), `max_ms`, and the number of frames over 33, 50 and 100 ms. `frame_times.raid_delta` has the same for the frames in a running raid alone: use it for a raid whose run also holds loading, the countdown or the screens after it. |
+| How much of the frame did all mods take together? | The difference of `measurement.mods_self_ms_main_thread` between `stop` and `start`, divided by `delta.frames`: the own time of every mod's rows on the main thread per frame, without `EFT (vanilla)`. Set it against the average frame time. `mods_self_ms_off_thread` is what they did beside the frame. |
+| Did memory run short? | `measurement.system_ram_available_min_mb` and `system_commit_available_min_mb`: the least RAM the machine could still hand out and the least the game could still commit, in any reading since the Reset, taken once a second while measuring. They cover everything since the Reset and cannot be subtracted: with a capture on a profiler that measured before, they may be from before the run. Near 0 the game pages or fails to allocate. |
+| Which slow frames belong to the run? | The entries of `spikes` with `start.measurement.frames < frame <= stop.measurement.frames`. `delta.spike_count` is how many there were: the list keeps the last 200 since the Reset, so it can hold fewer. |
+| Which map was it? | `measurement.raids`: one entry for every raid in which frames were counted since the Reset, the last 20. The frames of a raid are those from `first_frame` up to `first_frame + frames - 1`, counted like a spike's `frame`: the entry that holds the frames of the run is its raid. `map` is the game's own name for the map, which is not always the one players use, such as `factory4_day` for Factory by day or `bigmap` for Customs: where you are not sure, ask the player. `map` is `null` if the game did not say, and `raids` is `null` if it could not be asked. |
 | What limited the frames? | The difference of each count in `frame_limit.limited_by`, as a share of the difference of `frame_limit.frames`; the same for `frame_cap_vsync` and `frame_cap_fps_limit`. See [below](#what-limited-the-frames) for the three averages. |
 | How often was memory cleaned up, and what did it cost? | The differences of `measurement.mods_gc_collections_since_reset`, `mods_gc_gen1_since_reset`, `mods_gc_gen2_since_reset` and `mods_gc_pause_ms_since_reset` for the heap the mods share, of `gc_collections_since_reset` for the game's heap (a count of all collections between the two exports, in measured time or not; the files hold no time for them), and of `jit_ms_since_reset` for compiling. |
 | Did mod code throw? | `exceptions_delta`, per mod in `mods[]` and per method in the CSV. |
@@ -232,16 +240,14 @@ add up without counting anything twice. `total_ms_delta`, `ms_per_frame_delta` a
 `alloc_bytes_delta` include the measured methods a row calls, so the same work is in
 several rows.
 
-A mod's `self_ms_per_frame_delta` divided by the average frame time is its share of the
-frame, but only for the part that ran on the main thread. `off_thread_ms` and
+A mod's share of the frame is its own time on the main thread. `self_ms_off_thread_delta`
+in `mods[]` is the part of `self_ms_delta` that ran on other threads, beside the frame:
+take it off, then divide by `delta.frames` and by the average frame time. Rank such a
+mod by its own time like the others, and where a tenth or more of it ran on other
+threads, say so next to its rank. For a single method, `off_thread_ms` and
 `off_thread_calls` in the CSV count since Reset, with the measured methods a row
 calls, and the flag `off-thread` is worked out from them: for the run, take the
-difference between the two CSVs, with the rows matched by `(mod, method_token)`. Rank
-such a mod by its own time like the others. Where a tenth or more of its time ran on
-other threads (the difference of `off_thread_ms` against that of `total_ms`), say so
-and give no share of the frame. Added up over a mod's rows, the two columns count a
-call again in every measured row above it, so that share is rough: near a tenth, or
-with one large row that ran mostly on other threads, give no share either.
+difference between the two CSVs, with the rows matched by `(mod, method_token)`.
 
 ### How much of the allocation the rows show
 
@@ -292,7 +298,9 @@ shortens the frame only down to what the graphics card needs.
 Work from the frames to the causes, and keep what the files show apart from what you
 conclude from it.
 
-1. **How bad was it?** Set `frame_times.delta` against the average frame time. With a
+1. **How bad was it?** Set `frame_times.delta` against the average frame time; for a
+   run that was not in a raid throughout, `frame_times.raid_delta`, and say that the
+   figures are those of its raid frames. With a
    `p99_ms` close to the `p50_ms` and a `max_ms` of no more than about three average
    frames, the run was smooth, whatever the ranking of the mods says. One slow frame
    in a long run is a single hitch, not stuttering: report it as that. The percentiles
@@ -304,8 +312,12 @@ conclude from it.
    `over_` counts can be higher than the number of spikes. The threshold is 30 ms
    unless `settings_changed` lists another value; at 0 no spikes are recorded, which
    is not the same as a run without any. The first 30 frames of a capture that starts
-   on an idle profiler never count. The list holds the last 200 since the last Reset:
-   if it has 200 entries and the oldest lies inside your run, earlier ones are gone.
+   on an idle profiler never count. `delta.spike_count` says how many spikes the run
+   had. The list holds the last 200 since the last Reset: where it has fewer of the
+   run than that, the earlier ones are gone, and what you find covers only the later
+   part of the run. Say so. `in_raid` of a spike says whether its frame lay in a
+   running raid, and `delta.raid_spike_count` how many of the run's spikes did.
+   Spikes outside a raid are mostly loading and screens opening: list them apart.
 
    On a fast game the threshold is coarse: with an average frame of 5 ms, a frame of
    25 ms is felt, and it is in no spike and in no `over_` count. The clean-ups show
@@ -317,12 +329,14 @@ conclude from it.
    `UI/SpikeThresholdMs` at about four average frames: one more setting to write down
    and to put back.
 3. **What took the time in them?** Each spike carries:
-   - `top`: the measured mods with the most own time in that frame, each with `mod`,
-     `ms` and its most expensive `method`. A mod whose `ms` is a large part of the
-     spike's `frame_ms` is the direct candidate. `EFT (vanilla)` can be among them: a
-     spike that lists nothing else names no mod. `ms` also counts time on other
-     threads, and a long call there is booked into the frame in which it ends: before
-     you name a method, see in the CSV whether its row has off-thread time.
+   - `top`: the measured mods that took most of that frame, each with `mod`,
+     `ms_main_thread` and the `method` of the mod that took most of it, with
+     `method_ms_main_thread`. These are own times on the main thread, which is what a
+     frame is made of. A mod whose `ms_main_thread` is a large part of the spike's
+     `frame_ms` is the direct candidate. `EFT (vanilla)` can be among them: a spike
+     that lists nothing else names no mod. `ms` and `method_ms` also count what the
+     mod did on other threads, where a long call is booked into the frame in which it
+     ends: do not read them as a share of the frame.
    - `mods_gc_ms` above 0: .NET cleaned up the heap all mods share. `mods_gc_gen` says
      how far the clean-up went; it is `null` when none began in that frame. How often
      that happens follows from how much the mods allocate together, so look at the
@@ -349,8 +363,8 @@ conclude from it.
   mod: time on the main thread costs FPS only while the main thread limits the frame
   (README: *What limits the frame*). [What limited the frames](#what-limited-the-frames)
   says how to get that for the run.
-- A mod's own time includes what its code did on other threads, and that part does not
-  lengthen the frame.
+- A mod's own time includes what its code did on other threads
+  (`self_ms_off_thread_delta`), and that part does not lengthen the frame.
 - In a short run, a cost that falls once can put a mod at the top: a first call, the
   start of the raid. A row with few calls and most of its time in one of them is such
   a cost (the flag `rare-heavy` marks the plain cases). Name it as a one-off, not as a
@@ -386,8 +400,8 @@ Measured
   Start export: <session>/modprofiler-<time>.meta.json, index 3
   Stop export:  <session>/modprofiler-<time>.meta.json, index 4
 Quality
-  All checks passed. Every frame lay in a running raid (delta.raid_frames); the map
-  and the fight are as the player says.
+  All checks passed. Every frame lay in a running raid on bigmap, which is Customs
+  (delta.raid_frames, measurement.raids); the fight is as the player says.
   Switched in the F12 menu, which was open at the start and the end of the run.
   482 methods measured. 1 method of Mod C could not be patched; 9 are not measurable.
   Spike threshold 30 ms.                 (measurement, the lists, settings_changed)
@@ -407,8 +421,8 @@ Memory allocated                (mods[].alloc_self_bytes_delta / delta.frames)
   Measured code allocated 2.8 of the 3.4 MB per second that the mods' heap took.
                                                         (delta.mods_alloc_bytes)
   The mods' heap was cleaned up 14 times, 190 ms in all.   (measurement, stop - start)
-Stutters                              (spikes with a frame number inside the run)
-  23 spikes in the run.
+Stutters           (delta.spike_count, spikes with a frame number inside the run)
+  23 spikes in the run, all of them in the list.
   In 14 of them Foo.Update of Mod A took 25 to 60 ms of the frame.
   5 carry a clean-up of the mods' heap of 12 to 18 ms.
   4 name no mod and no clean-up, with a busy main thread.
@@ -441,15 +455,18 @@ of the table except **No export in between** still has to hold; where a check re
 delta of `stop`, read the difference instead.
 
 - Frames and seconds: the differences of `measurement.frames` and
-  `measurement.seconds`. The frames in a raid and the bytes the mods' heap took: those
-  of `measurement.raid_frames` and `measurement.mods_alloc_bytes_since_reset`.
+  `measurement.seconds`. The frames in a raid, the spikes and the bytes the mods' heap
+  took: those of `measurement.raid_frames`, `measurement.spike_count`,
+  `measurement.raid_spike_count` and `measurement.mods_alloc_bytes_since_reset`.
 - A mod's own time: the difference of `mods[].self_ms`, divided by the frames for time
   per frame. A mod that is missing in `start` counts from 0 there. The same with
   `alloc_self_bytes`, `calls` and `exceptions`, and per method with the CSV columns of
-  the same names, the rows matched by `(mod, method_token)`.
+  the same names, the rows matched by `(mod, method_token)`. The same also with
+  `self_ms_off_thread`, which only `mods[]` has.
 - Average FPS: the difference of `frame_times.total.frames`, divided by the seconds.
   The `over_33ms`, `over_50ms` and `over_100ms` counts of `frame_times.total` can be
-  subtracted the same way.
+  subtracted the same way, and so can `frames` and the counts of
+  `frame_times.raid_total`.
 - Percentiles cannot be subtracted or averaged. The p95 of a capture is not the mean of
   its intervals' p95: give the percentiles per interval, and `max_ms` as the largest
   of them.
@@ -467,13 +484,9 @@ The check for the situation works for each export by itself, with its
 throughout. For a raid, choose the pair so that every interval between its two exports
 is such a one. The intervals in which the raid began and ended are mixes: leave them
 out, and say how many raid frames that leaves out. Their spikes are not among your
-figures. To say which of them fell in the raid, use that the frames of one raid are
-one unbroken block. The frames of an interval are those with a `frame` above its
-export's `measurement.frames` minus `delta.frames`, up to `measurement.frames`. In the
-interval in which the raid began, the raid's frames are the last `delta.raid_frames`
-of them; in the one in which it ended, the first. An interval that holds a whole raid,
-or the end of one raid and the beginning of the next, does not show where the raid's
-frames lie.
+figures. Which of them fell in the raid is in each spike's `in_raid`, and
+`measurement.raids` says which frames were the raid's: those from `first_frame` up to
+`first_frame + frames - 1`.
 
 **With a Reset in the capture** there are two parts, and one more for each further
 Reset with an export between it and the Reset before. The first ends at the last
@@ -524,7 +537,8 @@ difference means something only if the runs are alike:
 
 - The same map, the same phase of the raid, the same number of bots around the player,
   the same route or spot, and the same length. Bot AI alone moves the frame time more
-  than most mods do.
+  than most mods do. `measurement.raids` names the map of each run; the rest only
+  the player can say.
 - The same graphics settings, resolution and frame rate limit. `machine` in the sidecar
   records part of that, and `settings_changed` the profiler's own settings.
 - A warm-up before each capture: the first minute after loading compiles code and fills
@@ -545,8 +559,56 @@ twice as well, and give the difference between those two next to your result.
 Read `profiler`, `game.spt` and `format` before anything else in a file, name them in
 the report, and do not mix files of different versions in one comparison.
 
+Files of versions 2.0.0 and 2.0.1 have the `format` and the `csv_format` this guide
+describes, and lack what came after them. `profiler` names the version. What differs:
+
+- `frame_times` has no `raid_total` and no `raid_delta`, and its blocks have no
+  `p999_ms`. For a run that was not in a raid throughout, such a file has no frame
+  times of the raid alone: choose intervals that lay in a raid throughout.
+- `measurement` has no `raid_spike_count`, no `patched_since_scan`, no
+  `scanned_in_raid`, no `mods_self_ms_main_thread` and `mods_self_ms_off_thread`, and
+  no `_min_mb` values.
+  For the mods together, take `measurement.self_ms_main_thread` less the `self_ms` of
+  the `EFT (vanilla)` entry in `mods[]`, both as the difference of `stop` and `start`.
+  That is right as far as the game's rows ran on the main thread: the `off_thread_ms`
+  of their CSV rows says whether they did. Whether mods patched methods after the
+  scan, and whether a scan ran in a raid, such a file does not say.
+- There are no rows of `category` `Override`. A method of a mod that the game or
+  another mod calls through a class the mod derives from had no timer: its time is in
+  the measured method around it, or in no row. For a bot mod built on BigBrain that is
+  the game's bot rows under `EFT (vanilla)`, so the mod and BigBrain look cheaper and
+  the game more expensive than in a later file. Do not compare a mod that has such
+  rows, the mod that calls it or `EFT (vanilla)` between a file with these rows and
+  one without.
+- Some rows of `category` `Coroutine` are no coroutines but methods that hand out a
+  list item by item, with one call per item. Later versions do not time them; their
+  time is then in the measured method that walks the list, or in no row.
+- A file of version 2.0.0 written on SPT 5.0.1 (`game.spt`) has no rows of `category`
+  `Delegate`. Their time is in the measured method that calls them, or in no row: do
+  not compare a mod that has such rows in the other file.
+- A spike's `top` has `ms` and `method_ms` only, and its mods and methods were picked
+  by them. Both count time on other threads, and a long call there is booked into the
+  frame in which it ends: before you name a method, see in the CSV whether its row
+  has off-thread time.
+- `mods[]` has no `self_ms_off_thread`. Where a tenth or more of a mod's time ran on
+  other threads, give no share of the frame for it. To see that, take the difference of
+  `off_thread_ms` over the mod's CSV rows against that of `total_ms`. The two columns
+  count a call again in every measured row above it, so the result is rough: near a
+  tenth, or with one large row that ran mostly on other threads, give no share either.
+- There is no `spike_count`. The list of spikes is complete unless it has 200 entries;
+  if it has, and the oldest lies inside your run, earlier ones are gone.
+- There is no `raids` and no `in_raid`. Which map it was, only the player knows. For
+  the spikes of an interval in which a raid began or ended, use that the frames of one
+  raid are one unbroken block. The frames of an interval are those with a `frame`
+  above its export's `measurement.frames` minus `delta.frames`, up to
+  `measurement.frames`. In the interval in which the raid began, the raid's frames are
+  the last `delta.raid_frames` of them; in the one in which it ended, the first. An
+  interval that holds a whole raid, or the end of one raid and the beginning of the
+  next, does not show where the raid's frames lie.
+
 A sidecar with `format` 2 and a CSV with `csv_format` 3 were written by version 1.5.0
-on SPT 4.1. The steps and checks of this guide apply to them as well. What differs:
+on SPT 4.1. The steps and checks of this guide apply to them as well. What differs, on
+top of the list above:
 
 - There are no `self_` fields. Rank by `ms_per_frame_delta`, and say that these times
   include the measured methods a row calls, so that the same work can be in two rows.
@@ -561,7 +623,7 @@ on SPT 4.1. The steps and checks of this guide apply to them as well. What diffe
   clean-ups, for compiling or for the threads.
 - There is no `frame_limit` and no `not_measurable`. Such a file says neither what
   limited the frames nor which generic code has no timer.
-- There is no `raid_frames`. Such a file does not show whether a raid was running: go
-  by what the player says.
+- There is no `raid_frames` either. Such a file does not show whether a raid was
+  running: go by what the player says.
 - The `EFT (vanilla)` rows are another set of methods. Do not compare them with those
   of SPT 5.0 (README: *What is measured*).

@@ -6,9 +6,7 @@ namespace ModProfiler.Profiling
     internal static class GcHeapSource
     {
         internal static bool Available { get; private set; } = true;
-        internal static bool PerThreadCounter => false;
         internal static string SourceName => "heap-delta";
-        internal static bool ModHeapIsSeparate => true;
 
         internal static void Validate()
         {

@@ -31,7 +31,7 @@ namespace ModProfiler.Profiling
                     try { MarkPatchesOf(original); }
                     catch { failed++; }
                 }
-                Plugin.Log.LogDebug($"{marked} Unity messages and coroutine steps and {MarkedInTime.Count} patches of mods kept from being inlined"
+                Plugin.Log.LogDebug($"{marked} Unity messages, coroutine steps and overrides and {MarkedInTime.Count} patches of mods kept from being inlined"
                     + (failed > 0 ? $", {failed} types or methods could not be read" : "") + " in "
                     + $"{(Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency:F0} ms");
             }
@@ -53,7 +53,9 @@ namespace ModProfiler.Profiling
         private static int Mark(Type type)
         {
             int marked = 0;
-            foreach (MethodInfo method in Instrumenter.UnityMessagesOf(type).Append(Instrumenter.StateMachineStepOf(type)))
+            foreach (MethodInfo method in Instrumenter.UnityMessagesOf(type)
+                         .Append(Instrumenter.StateMachineStepOf(type))
+                         .Concat(Instrumenter.OverridesOf(type)))
                 if (method != null && PlatformTriple.Current.TryDisableInlining(method))
                     marked++;
             return marked;

@@ -14,6 +14,7 @@ namespace ModProfiler.Profiling
         internal readonly ModStats Mod;
         internal string NestedUnder;
         internal List<MethodBase> Targets;
+        internal MethodBase Replaces;
         internal long FramesAtCreation;
         private long _mainTicks;
         private long _mainSelfTicks;
@@ -29,8 +30,9 @@ namespace ModProfiler.Profiling
         private long _offSelfBytes;
         internal readonly long[] TicksWindow = new long[ProfilerCore.WindowSize];
         internal readonly long[] SelfWindow = new long[ProfilerCore.WindowSize];
+        internal long[] OffSelfWindow;
         internal readonly long[] CallsWindow = new long[ProfilerCore.WindowSize];
-        internal readonly long[] SelfBytesWindow = GcHeapSource.ModHeapIsSeparate ? new long[ProfilerCore.WindowSize] : null;
+        internal readonly long[] SelfBytesWindow = new long[ProfilerCore.WindowSize];
 
         internal long TotalTicks;
         internal long TotalSelfTicks;
@@ -39,10 +41,12 @@ namespace ModProfiler.Profiling
         internal long TotalSelfBytes;
         internal long OffThreadTicks;
         internal long OffThreadCalls;
+        internal long TotalOffSelfTicks;
         internal long TotalExceptions;
         internal long MaxMainFrameTicks;
         internal long ExportTicks;
         internal long ExportSelfTicks;
+        internal long ExportOffSelfTicks;
         internal long ExportCalls;
         internal long ExportExceptions;
         internal long ExportBytes;
@@ -94,9 +98,12 @@ namespace ModProfiler.Profiling
             Drain(out long ticks, out mainSelfTicks, out offSelfTicks, out calls, out selfBytes);
             TicksWindow[slot] = ticks;
             SelfWindow[slot] = mainSelfTicks + offSelfTicks;
+            if (OffSelfWindow != null)
+                OffSelfWindow[slot] = offSelfTicks;
+            else if (offSelfTicks != 0L)
+                (OffSelfWindow = new long[ProfilerCore.WindowSize])[slot] = offSelfTicks;
             CallsWindow[slot] = calls;
-            if (SelfBytesWindow != null)
-                SelfBytesWindow[slot] = selfBytes;
+            SelfBytesWindow[slot] = selfBytes;
         }
         internal void FlushTotalsOnly(out long mainSelfTicks, out long offSelfTicks, out long calls)
         {
@@ -134,6 +141,7 @@ namespace ModProfiler.Profiling
             TotalSelfBytes += selfBytes;
             OffThreadTicks += offTicks;
             OffThreadCalls += offCalls;
+            TotalOffSelfTicks += offSelfTicks;
             if (mainTicks > MaxMainFrameTicks)
                 MaxMainFrameTicks = mainTicks;
         }
@@ -158,15 +166,17 @@ namespace ModProfiler.Profiling
             DropPending();
             Array.Clear(TicksWindow, 0, TicksWindow.Length);
             Array.Clear(SelfWindow, 0, SelfWindow.Length);
+            if (OffSelfWindow != null)
+                Array.Clear(OffSelfWindow, 0, OffSelfWindow.Length);
             Array.Clear(CallsWindow, 0, CallsWindow.Length);
-            if (SelfBytesWindow != null)
-                Array.Clear(SelfBytesWindow, 0, SelfBytesWindow.Length);
+            Array.Clear(SelfBytesWindow, 0, SelfBytesWindow.Length);
         }
 
         internal void ResetTotals()
         {
             TotalTicks = 0L;
             TotalSelfTicks = 0L;
+            TotalOffSelfTicks = 0L;
             TotalCalls = 0L;
             TotalBytes = 0L;
             TotalSelfBytes = 0L;
@@ -177,6 +187,7 @@ namespace ModProfiler.Profiling
             FramesAtCreation = 0L;
             ExportTicks = 0L;
             ExportSelfTicks = 0L;
+            ExportOffSelfTicks = 0L;
             ExportCalls = 0L;
             ExportExceptions = 0L;
             ExportBytes = 0L;
@@ -194,10 +205,23 @@ namespace ModProfiler.Profiling
         {
             return ProfilerCore.Sum(SelfWindow, frames) * ProfilerCore.MsPerTick / frames;
         }
-
+        internal long MainSelfAt(int slot)
+        {
+            return OffSelfWindow == null ? SelfWindow[slot] : SelfWindow[slot] - OffSelfWindow[slot];
+        }
         internal double WindowMaxMs(int frames)
         {
-            return ProfilerCore.Max(SelfWindow, frames) * ProfilerCore.MsPerTick;
+            if (OffSelfWindow == null)
+                return ProfilerCore.Max(SelfWindow, frames) * ProfilerCore.MsPerTick;
+            long max = 0L;
+            for (int i = 0; i < frames; i++)
+                if (SelfWindow[i] - OffSelfWindow[i] > max)
+                    max = SelfWindow[i] - OffSelfWindow[i];
+            return max * ProfilerCore.MsPerTick;
+        }
+        internal double WindowOffMs(int frames)
+        {
+            return OffSelfWindow == null ? 0.0 : ProfilerCore.Sum(OffSelfWindow, frames) * ProfilerCore.MsPerTick / frames;
         }
         internal double WindowInclusiveMs(int frames)
         {
@@ -210,7 +234,7 @@ namespace ModProfiler.Profiling
         }
         internal double WindowKbPerFrame(int frames)
         {
-            return SelfBytesWindow == null ? 0.0 : ProfilerCore.Sum(SelfBytesWindow, frames) / 1000.0 / frames;
+            return ProfilerCore.Sum(SelfBytesWindow, frames) / 1000.0 / frames;
         }
     }
 }

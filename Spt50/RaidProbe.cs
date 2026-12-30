@@ -60,6 +60,35 @@ namespace ModProfiler.Profiling
                 return RaidPhase.NotRaid;
             }
         }
+        internal static string Map()
+        {
+            try
+            {
+                EFT.GameWorld world = Singleton<EFT.GameWorld>.Instance;
+                if (world == null)
+                    return null;
+                string map = world.LocationId;
+                if (string.IsNullOrEmpty(map) && world.MainPlayer != null)
+                    map = world.MainPlayer.Location;
+                return string.IsNullOrEmpty(map) ? null : map;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+        internal static long WorldId()
+        {
+            try
+            {
+                EFT.GameWorld world = Singleton<EFT.GameWorld>.Instance;
+                return world != null ? world.GetInstanceID() : 0L;
+            }
+            catch (Exception)
+            {
+                return 0L;
+            }
+        }
 
         private static nint ReadWorld()
         {

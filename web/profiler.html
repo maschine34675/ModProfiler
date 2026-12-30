@@ -23,6 +23,9 @@
   button:hover { background:#e0ca85; }
   button.quiet { background:rgba(194,173,109,0.16); color:#c2ad6d; }
   button.quiet:hover { background:rgba(194,173,109,0.3); }
+  /* Rescan while a scan is due (see digest). */
+  button.quiet.due { background:rgba(217,138,95,0.2); color:#d98a5f; }
+  button.quiet.due:hover { background:rgba(217,138,95,0.34); }
   /* The colour too: the plain button's dark text on this dark background is
      unreadable (Pause during a headless capture); the quiet ones have it. */
   button:disabled, button:disabled:hover { opacity:.45; cursor:default;
@@ -38,15 +41,14 @@
   /* The one part that gives way when the line is too long, so that the
      warnings behind it are never the part that is cut off. */
   .stats .gives { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  /* A part with nothing to say takes no gap either. */
+  .stats > span:empty { display:none; }
   #memstats, #limitstats { margin-top:3px; }
   .stats[hidden] { display:none; }
   .stats b { color:#d0cdbd; font-weight:650; font-variant-numeric:tabular-nums; }
   #framespark { width:180px; height:26px; }
-  .grid { display:grid; grid-template-columns:minmax(200px,1fr) 78px 78px 78px 78px 66px 92px 100px;
+  .grid { display:grid; grid-template-columns:minmax(200px,1fr) 78px 78px 78px 78px 66px 66px 92px 100px;
           align-items:center; }
-  /* SPT 5.0 counts allocations: one column more. */
-  .alloc .grid { grid-template-columns:minmax(200px,1fr) 78px 78px 78px 78px 66px 66px 92px 100px; }
-  body:not(.alloc) #head [data-sort=alloc] { display:none; }
   /* Both share the reserved scrollbar gutter, or the header columns would
      shift ~15px against the rows once the list starts scrolling.
      No text-transform here: uppercasing turns the micro sign into a Greek
@@ -85,6 +87,8 @@
   #spikelog .who { color:#918e7e; }
   /* pre: the line's double spaces are its column gaps. */
   #spikelog div { white-space:pre; overflow:hidden; text-overflow:ellipsis; }
+  /* A spike in the menu, the hideout or a loading screen: there, but out of the way. */
+  #spikelog div.offraid { opacity:0.5; }
   #spikelog .gcmark { color:#72ba80; }
   #spikelog .stage { color:#c9b37e; }
   #spikelog .when { color:#6f6c5f; }
@@ -100,7 +104,8 @@
              white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .failure b { color:#d0cdbd; font-weight:500; }
   .failure .why { color:#6f6c5f; }
-  .method .incl { color:#6f6c5f; font-size:11px; }
+  /* Two notes at once are rare: then one under the other. */
+  .method .incl { color:#6f6c5f; font-size:11px; white-space:pre-line; line-height:1.2; }
 </style>
 <div id='top'>
   <div id='bar'>
@@ -116,31 +121,31 @@
   </div>
   <div id='stats' class='stats'>
     <span title='Average frame time over the sliding window, and the FPS that corresponds to it.'>Frame Ø <b id='frameMs'>-</b> ms (<b id='fps'>-</b> FPS)</span>
-    <span title='What all measured methods together take of an average frame on the main thread. Each method counts without the measured methods it calls, so nothing is counted twice and the sum stays inside the frame time. In brackets, if there is any: what measured methods take on other threads, beside the frame and not part of it.'>measured Σ <b id='profiled'>-</b> ms/frame<span id='profiledoff'></span></span>
+    <span title='What the measured code of all mods together takes of an average frame on the main thread, and which part of the frame time that is. The rows of EFT (vanilla) are not in it: they measure the game itself and have their own line in the table. Each method counts without the measured methods it calls, so nothing is counted twice. The rest of the frame is the game, mod code that has no row, the graphics driver and waiting for the next frame. In brackets after it, if there is any: what the mods&#39; measured methods take on other threads, beside the frame and not part of it.'>mods Σ <b id='modsms'>-</b> ms/frame (<b id='modspct'>-</b> %)<span id='profiledoff'></span></span>
     <span title='Instrumented methods across all mods. Rescan picks up patches created after the last scan.'><b id='methods'>-</b> methods</span>
     <span class='gives' title='Window: the sliding window in rendered frames that all averages and peaks refer to. Measured: every frame and second measured since the last Reset - the denominator of the totals and of the CSV export. Time with the window closed or paused does not count, except while a headless capture is measuring.'>window <b id='frames'>-</b> · measured <b id='measured'>-</b></span>
     <span id='headless' class='hot' title='Capture/Headless is on: the profiler measures whether this window is open or not, and Pause cannot stop it. Switch the setting off to end the capture; it writes a final export then.'></span>
     <span id='failures' style='color:#d98a5f' title='Methods Harmony could not wrap - usually a foreign patch already uses a __state of another type - and generic mod code, which no timer can be put on at all. The originals are untouched, but their cost is invisible here. Click to list them; click again to return.'></span>
   </div>
   <div id='memstats' class='stats'>
-    <span id='gcstat' title='Whether Unity&#39;s garbage collector is enabled for this raid. EFT switches it off on machines with 25 GB or more RAM - the heap then only ever grows until the raid or the collector restarts, and every long-raid curve looks like a leak. Read live: a mod that flips it back on mid-raid (e.g. ArenaMode) shows up on the very next sample.'><span id='gclabel'>GC</span> <b id='gcmode'>-</b> <b id='gc'>-</b>/s</span>
-    <span id='heapstat' title='Managed heap size right now (GC.GetTotalMemory), its peak since the last reset, and bytes allocated per second, averaged over the last 150 frames - from GC.GetAllocatedBytesForCurrentThread where the runtime supports it; EFT&#39;s Boehm collector reports 0 for that counter, so the rate then comes from per-frame heap-size deltas (&quot;heap delta&quot; suffix): exact while the collector is off, a lower bound while it is on. With the collector off, heap only grows - watch the allocation rate for anomalies, not the slope of the heap number. Roughly 7 MB/s is normal in an Arena deathmatch.'><span id='heaplabel'>Heap</span> <b id='heapmb'>-</b> MB (peak <b id='heappeak'>-</b>) · <b id='allocrate'>-</b> MB/s</span>
-    <span id='modheapstat' hidden title='The .NET heap that BepInEx, SPT and all mods share on SPT 5.0, apart from the game&#39;s own: how often .NET has cleaned it up per measured minute since the last Reset and the most that has cost one frame, what the heap holds, and how much all mods together allocate per second. A clean-up stops every mod for as long as it takes, and with them the frame. The more the mods allocate, the more often it happens.'>Mods: GC <b id='modgc'>-</b>/min (up to <b id='modgcmax'>-</b> ms) · heap <b id='modheapmb'>-</b> MB · <b id='modalloc'>-</b> MB/s</span>
+    <span id='gcstat' title='Whether the garbage collector of the game&#39;s own heap is enabled for this raid, and how often it ran per second over the sliding window. EFT switches it off on machines with a lot of RAM - the heap then only ever grows until the raid ends. Read live. It works in small steps and hardly ever stops a frame; the clean-ups that do are those of the mods&#39; heap, further right.'>Game GC <b id='gcmode'>-</b> <b id='gc'>-</b>/s</span>
+    <span id='heapstat' title='The heap of the game itself (IL2CPP): its size right now, its peak since the last Reset and by how much it grows per second, averaged over the last 150 frames - exact while the collector is off, a lower bound while it is on. Objects of the game&#39;s types count here even if a mod created them; everything else mods allocate is in their own heap, further right.'>heap <b id='heapmb'>-</b> MB (peak <b id='heappeak'>-</b>) · <b id='allocrate'>-</b> MB/s</span>
+    <span id='modheapstat' title='The .NET heap that BepInEx, SPT and all mods share, apart from the game&#39;s own: how often .NET has cleaned it up per measured minute since the last Reset and the most that has cost one frame, what the heap holds, and how much all mods together allocate per second. A clean-up stops every mod for as long as it takes, and with them the frame. The more the mods allocate, the more often it happens.'>Mods: GC <b id='modgc'>-</b>/min (up to <b id='modgcmax'>-</b> ms) · heap <b id='modheapmb'>-</b> MB · <b id='modalloc'>-</b> MB/s</span>
     <span id='procstat' title='The whole game process as Windows counts it - memory it has committed, in RAM or the page file, of which the managed heap is only a part - and the RAM the machine can still hand out (Task Manager&#39;s &quot;Available&quot;). Read once a second while measuring. Near 0 GB available RAM the game starts paging and stutters; the export also records how much more memory Windows will still let the game commit.'>Process <b id='procgb'>-</b> · RAM available <b id='ramfree'>-</b></span>
   </div>
   <div id='limitstats' class='stats' hidden title='What the frames in the window waited for, by Unity&#39;s own timing. Main thread: the game&#39;s and the mods&#39; code - where the rows below count. Render thread: handing the picture to the graphics card. VSync or frame rate limit: the frames were held back on purpose, the machine could do more. Frame rate cap: the same, but Unity has neither VSync nor a frame rate limit switched on, so something else holds the frames back - the graphics driver&#39;s VSync or limiter, for example. Busy per frame: how long each of the three worked on an average frame; they work at the same time, so the longest counts, not the sum. A mod that takes 1 ms costs FPS only while the main thread is the limit.'>
     <span id='limit'></span>
     <span>busy per frame: main thread <b id='mainms'>-</b> ms · render thread <b id='renderms'>-</b> ms · graphics card <b id='gpums'>-</b></span>
   </div>
-  <div id='spikelog' title='Frames slower than the configured SpikeThresholdMs. Each line: the time, the frame time, the part of Unity&#39;s frame that took most of it (a player-loop phase such as Update, or &quot;other&quot;: waiting for the next frame and everything outside the six phases), what garbage collection and compiling mod code took of it (for the mods&#39; heap with the generation that was cleaned up: gen 0 is the frequent quick kind, gen 2 the whole heap), and the measured mods whose own code took at least 5 ms or a tenth of that frame - the first with its most expensive method. Hover a line for every phase and the top three mods with their methods. &quot;No mod stood out&quot; points at the engine, at code this profiler does not measure, or at the GC.'></div>
+  <div id='spikelog' title='Frames slower than the configured SpikeThresholdMs. Each line: the time, the frame time, the part of Unity&#39;s frame that took most of it (a player-loop phase such as Update, or &quot;other&quot;: waiting for the next frame and everything outside the six phases), what garbage collection and compiling mod code took of it (for the mods&#39; heap with the generation that was cleaned up: gen 0 is the frequent quick kind, gen 2 the whole heap), and the measured mods whose own code took at least 5 ms or a tenth of that frame on the main thread - the first with its most expensive method. Hover a line for every phase and the top three mods with their methods. &quot;No mod stood out&quot; points at the engine, at code this profiler does not measure, or at the GC. Dimmed lines are frames outside a raid - in the menu, the hideout or a loading screen.'></div>
 </div>
 <div id='head' class='grid'>
   <span data-sort='name' title='One row per mod assembly. Click a row to expand its most expensive methods.'>Mod</span>
   <span data-sort='avg' class='num' title='Average CPU time of this mod per rendered frame, over the sliding window. Own time: each method without the measured methods it calls - those of other mods and of the game among them, which have rows of their own. So the rows add up and nothing is counted twice.'>Ø ms</span>
-  <span data-sort='max' class='num' title='Most expensive single frame in the window.'>Max ms</span>
+  <span data-sort='max' class='num' title='Most expensive single frame in the window: the most own time on the main thread in one frame. Work on other threads runs beside the frame and is not in it.'>Max ms</span>
   <span data-sort='calls' class='num' title='Measured calls per rendered frame.'>Calls/F</span>
   <span data-sort='percall' class='num' title='Average own cost of one measured call. The profiler measures its own cost per call at every scan; values close to that floor are mostly measurement and are greyed out - the method itself does almost nothing.'>µs/Call</span>
-  <span data-sort='pct' class='num' title='Share of the average frame time, by own time. Calls on other threads count in, although they run beside the frame: a mod that works in the background can show more here than it takes of the frame.'>% Frame</span>
+  <span data-sort='pct' class='num' title='Share of the average frame time, by own time on the main thread. Work on other threads runs beside the frame: it is in Ø ms, not in this share.'>% Frame</span>
   <span data-sort='alloc' class='num' title='Memory the mod&#39;s measured methods allocated per rendered frame in the heap all mods share (1 KB = 1000 bytes), on average over the window; own like the times, without what the measured methods they call allocate. What is allocated has to be cleaned up again, and that is what stops a frame. Memory of the game&#39;s own objects does not count here, nor what the bridge between game and mods allocates around a patch.'>KB/F</span>
   <span data-sort='total' class='num' title='Accumulated own time since activation or the last reset.'>Σ ms</span>
   <span class='num' title='Ø ms over time, one point per refresh. A flat line is constant background load; spikes are event-driven work.'>Trend</span>
@@ -172,6 +177,11 @@
   let lastExportShown = null;
   el('pause').onclick = () => bridge.send('cmd', snap && snap.active ? 'pause' : 'resume');
   const PAUSE_HINT = el('pause').title;
+  const RESCAN_HINT = el('rescan').title;
+  const PATCHES_DUE = 'The number: patch methods of mods (Harmony prefixes, postfixes and finalizers) that are in use now and that no scan has looked at. '
+    + 'They have no rows yet. Other code that came late, such as a component or a callback, is not counted. ';
+  const RAID_DUE = 'No scan has run in a raid since the game started. Mods hand many of their methods to the game only when '
+    + 'a raid begins: that code has no rows yet. One scan in a raid finds it, and its rows stay for the raids after it. ';
   el('rescan').onclick = () => {
     const button = el('rescan');
     if (button.disabled) return;
@@ -211,6 +221,19 @@
       render();
     };
   });
+  const FIRST_SCAN = 'Looking at the code of every mod for the first time since the game started. '
+    + 'The game stands still for a few seconds - it has not crashed.';
+  let firstScanTimer = 0;
+  function announceFirstScan() {
+    const empty = el('empty');
+    if (empty) empty.textContent = FIRST_SCAN;
+    clearTimeout(firstScanTimer);
+    firstScanTimer = setTimeout(() => bridge.request('action', 'scan', 60000)
+      .then(answer => { if (answer !== '') setStatus(answer); }), 300);
+  }
+  bridge.on('firstscan', announceFirstScan);
+  bridge.request('action', 'state').then(state => { if (state === 'scan') announceFirstScan(); });
+
   bridge.on('snap', payload => {
     try { snap = JSON.parse(payload); } catch (err) { return; }
     digest();
@@ -237,7 +260,7 @@
   }
 
   function digest() {
-    const gcTotal = snap.gc + (snap.modHeap ? snap.modHeap[0] : 0);
+    const gcTotal = snap.gc + snap.modHeap[0];
     const gcDelta = lastGc == null ? 0 : Math.max(0, gcTotal - lastGc);
     lastGc = gcTotal;
     if (snap.active && snap.frameMs > 0) {
@@ -253,8 +276,14 @@
     }
     el('frameMs').textContent = snap.frameMs.toFixed(1);
     el('fps').textContent = snap.frameMs > 0 ? (1000 / snap.frameMs).toFixed(0) : '-';
-    el('profiled').textContent = snap.profiled[0].toFixed(2);
-    el('profiledoff').textContent = snap.profiled[1] >= 0.01 ? ' (+' + snap.profiled[1].toFixed(2) + ' off-thread)' : '';
+    const parts = snap.parts;
+    el('modsms').textContent = parts[0].toFixed(2);
+    el('modspct').textContent = snap.frameMs > 0 ? (parts[0] / snap.frameMs * 100).toFixed(1) : '-';
+    el('profiledoff').textContent = parts[1] >= 0.01 ? ' (+' + parts[1].toFixed(2) + ' off-thread)' : '';
+    const due = snap.newPatches > 0 ? ' +' + snap.newPatches : snap.raidUnscanned ? ' (raid)' : '';
+    el('rescan').textContent = 'Rescan' + due;
+    el('rescan').classList.toggle('due', due !== '');
+    el('rescan').title = (snap.newPatches > 0 ? PATCHES_DUE : snap.raidUnscanned ? RAID_DUE : '') + RESCAN_HINT;
     el('methods').textContent = snap.methods;
     el('frames').textContent = snap.frames;
     el('measured').textContent = formatMeasured(snap.measuredFrames, snap.measuredSeconds);
@@ -264,22 +293,11 @@
     el('gc').textContent = snap.gcOn ? snap.gcRate.toFixed(1) : '-';
     el('heapmb').textContent = snap.heapMb == null ? 'n/a' : snap.heapMb.toFixed(0);
     el('heappeak').textContent = snap.heapPeakMb == null ? 'n/a' : snap.heapPeakMb.toFixed(0);
-    el('allocrate').textContent = snap.allocMbS == null ? 'n/a'
-      : snap.allocMbS.toFixed(1) + (snap.allocSource === 'heap-delta' && !snap.modHeap ? ' (heap delta)' : '');
-    if (snap.modHeap) {
-      if (el('modheapstat').hidden) {
-        el('modheapstat').hidden = false;
-        document.body.classList.add('alloc');
-        el('gclabel').textContent = 'Game GC';
-        el('heaplabel').textContent = 'heap';
-        el('gcstat').title = GAME_GC_HINT;
-        el('heapstat').title = GAME_HEAP_HINT;
-      }
-      el('modgc').textContent = snap.modHeap[3].toFixed(1);
-      el('modgcmax').textContent = snap.modHeap[4].toFixed(0);
-      el('modheapmb').textContent = snap.modHeap[1].toFixed(0);
-      el('modalloc').textContent = snap.modHeap[2].toFixed(1);
-    }
+    el('allocrate').textContent = snap.allocMbS == null ? 'n/a' : snap.allocMbS.toFixed(1);
+    el('modgc').textContent = snap.modHeap[3].toFixed(1);
+    el('modgcmax').textContent = snap.modHeap[4].toFixed(0);
+    el('modheapmb').textContent = snap.modHeap[1].toFixed(0);
+    el('modalloc').textContent = snap.modHeap[2].toFixed(1);
     el('limitstats').hidden = !snap.limit;
     if (snap.limit) {
       const cap = snap.limit[0] === CAP ? CAPS[snap.limit[3]] || CAPS[0] : null;
@@ -354,6 +372,7 @@
         add('mod', t[0] + ' ' + formatSpikeMs(t[1]) + ' ms');
         if (k === 0 && t[2]) add('who', ' ' + lineMethod(t[2]));
       });
+      if (s.r === false) line.className = 'offraid';
       line.title = spikeTooltip(s);
       log.appendChild(line);
     }
@@ -384,6 +403,8 @@
 
   function spikeTooltip(s) {
     const rows = [s.t + '  ' + s.ms.toFixed(1) + ' ms' + (s.gc ? (s.rt ? ', the game\'s garbage collector finished a round' : ', the garbage collector ran') : '')];
+    if (s.r === false)
+      rows.push('outside a raid: in the menu, the hideout or a loading screen');
     if (s.ft)
       rows.push('busy: main thread ' + s.ft[0].toFixed(1) + ' ms · render thread ' + s.ft[1].toFixed(1) + ' ms · graphics card '
         + (s.ft[2] > 0 ? s.ft[2].toFixed(1) + ' ms' : 'n/a'));
@@ -394,7 +415,7 @@
     if (s.st)
       rows.push(STAGES.map((n, k) => n + ' ' + s.st[k].toFixed(1) + ' ms').join(' · '));
     if (!s.top.length)
-      rows.push('no measured mod took time in this frame');
+      rows.push('no measured mod took time on the main thread in this frame');
     for (const t of s.top)
       rows.push(t[0] + ' ' + t[1].toFixed(1) + ' ms' + (t[2] ? ' - ' + t[2] + ' ' + t[3].toFixed(1) + ' ms' : ''));
     return rows.join('\n');
@@ -438,14 +459,6 @@
     + 'the measured mod patches and methods that run inside them, which have rows of their own - what is left is '
     + 'the game\'s own share of these loops, and mod code this profiler could not put a timer on. Rows marked ↳ run '
     + 'inside another row of this list; hover one for which.';
-  const GAME_GC_HINT = 'Whether the garbage collector of the game\'s own heap is enabled for this raid, and how often it '
-    + 'ran per second over the sliding window. EFT switches it off on machines with a lot of RAM - the heap then only '
-    + 'ever grows until the raid ends. Read live. It works in small steps and hardly ever stops a frame; the clean-ups '
-    + 'that do are those of the mods\' heap, further right.';
-  const GAME_HEAP_HINT = 'The heap of the game itself (IL2CPP): its size right now, its peak since the last Reset and by how '
-    + 'much it grows per second, averaged over the last 150 frames - exact while the collector is off, a lower bound '
-    + 'while it is on. Objects of the game\'s types count here even if a mod created them; everything else mods '
-    + 'allocate is in their own heap, further right.';
   function render() {
     if (!snap) return;
     updateArrows();
@@ -456,7 +469,7 @@
     const rows = snap.mods
       .map(m => ({
         ...m,
-        pct: frameMs > 0 ? m.avg / frameMs * 100 : 0,
+        pct: frameMs > 0 ? (m.avg - (m.off || 0)) / frameMs * 100 : 0,
         percall: perCall(m),
       }))
       .filter(m => !filter || m.n.toLowerCase().includes(filter));
@@ -502,13 +515,14 @@
         cell(row, 'name', mod.n);
       }
       markExceptions(row.lastChild, mod.x);
-      cell(row, 'num' + (mod.avg >= 1 ? ' hot' : ''), mod.avg.toFixed(2));
+      const average = cell(row, 'num' + (mod.avg >= 1 ? ' hot' : ''), mod.avg.toFixed(2));
+      if (mod.off >= 0.01)
+        average.title = mod.off.toFixed(2) + ' ms of it on other threads, beside the frame: not in Max ms and % Frame.';
       cell(row, 'num', mod.max.toFixed(2));
       cell(row, 'num', mod.calls.toFixed(1));
       perCallCell(row, mod);
       cell(row, 'num' + (mod.pct >= 10 ? ' hot' : ''), mod.pct.toFixed(1) + ' %');
-      if (snap.modHeap)
-        cell(row, 'num' + (mod.alloc >= 10 ? ' hot' : ''), mod.alloc.toFixed(1));
+      cell(row, 'num' + (mod.alloc >= 10 ? ' hot' : ''), mod.alloc.toFixed(1));
       cell(row, 'num', mod.total.toFixed(0));
       const spark = document.createElement('canvas');
       spark.className = 'spark';
@@ -541,6 +555,8 @@
               + 'when they happen'
             : method.c === 'D' ? 'Delegate this mod handed to the game: the handler of an event of the game or of '
               + 'Unity, or a callback'
+            : method.c === 'O' ? 'Override: a method of this mod that replaces one of the game, of Unity or of '
+              + 'another mod, which calls it - such as the layer of a bot mod that the brain library asks'
             : 'Coroutine / async state machine step';
           name.appendChild(cat);
           if (method.g) {
@@ -568,14 +584,21 @@
           cell(line, 'num', method.calls.toFixed(1));
           perCallCell(line, { ...method, percall: perCall(method) });
           cell(line, 'num', '');
-          if (snap.modHeap)
-            cell(line, 'num', method.alloc.toFixed(2));
+          cell(line, 'num', method.alloc.toFixed(2));
           cell(line, 'num', method.total.toFixed(0));
-          const inclusive = cell(line, 'num incl', method.incl - method.avg >= 0.01 ? 'incl. ' + method.incl.toFixed(2) : '');
-          if (inclusive.textContent)
-            inclusive.title = method.incl.toFixed(3) + ' ms per frame with the measured methods it calls. Those have '
+          const withCalls = method.incl - method.avg >= 0.01;
+          const beside = method.off >= 0.01;
+          const inclusive = cell(line, 'num incl', [withCalls ? 'incl. ' + method.incl.toFixed(2) : '',
+            beside ? 'off-thread ' + method.off.toFixed(2) : ''].filter(t => t).join('\n'));
+          const hints = [];
+          if (withCalls)
+            hints.push(method.incl.toFixed(3) + ' ms per frame with the measured methods it calls. Those have '
               + 'rows of their own; every other number of this row is without them. A method that calls itself '
-              + 'counts at every level in this number.';
+              + 'counts at every level in this number.');
+          if (beside)
+            hints.push(method.off.toFixed(3) + ' ms of its Ø ms ran on other threads, beside the frame: not in Max ms.');
+          if (hints.length)
+            inclusive.title = hints.join('\n\n');
           host.appendChild(line);
         }
     }

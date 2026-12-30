@@ -22,6 +22,12 @@ namespace ModProfiler.Profiling
                 CommitAvailableMb = double.NaN,
             };
         }
+        internal static double Lowest(double soFar, double reading)
+        {
+            if (double.IsNaN(reading))
+                return soFar;
+            return double.IsNaN(soFar) || reading < soFar ? reading : soFar;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         internal struct ProcessMemoryCountersEx

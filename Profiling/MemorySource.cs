@@ -9,6 +9,8 @@ namespace ModProfiler.Profiling
         internal static ProcessMemory.Reading Process = ProcessMemory.Reading.None;
         internal static double MonoHeapMb = double.NaN;
         internal static double UnityReservedMb = double.NaN;
+        internal static double RamAvailableMinMb = double.NaN;
+        internal static double CommitAvailableMinMb = double.NaN;
 
         private static bool monoHeapUsable;
         private static bool unityReservedUsable;
@@ -18,6 +20,7 @@ namespace ModProfiler.Profiling
             monoHeapUsable = Probe(() => Profiler.GetMonoHeapSizeLong());
             unityReservedUsable = Probe(() => Profiler.GetTotalReservedMemoryLong());
             Refresh();
+            ResetMinima();
 
             double usedMb = double.NaN;
             try
@@ -28,9 +31,7 @@ namespace ModProfiler.Profiling
             {
             }
             double managedMb = GC.GetTotalMemory(false) / 1_000_000.0;
-            string heaps = GcHeapSource.ModHeapIsSeparate
-                ? "game heap " + Show(MonoHeapMb) + " (used " + Show(usedMb) + "), mods' heap " + Show(managedMb)
-                : "Mono heap " + Show(MonoHeapMb) + " (used " + Show(usedMb) + ", GC.GetTotalMemory " + Show(managedMb) + ")";
+            string heaps = "game heap " + Show(MonoHeapMb) + " (used " + Show(usedMb) + "), mods' heap " + Show(managedMb);
             Plugin.Log.LogInfo("Memory: process " + Show(Process.PrivateMb) + " committed (peak "
                 + Show(Process.PrivatePeakMb) + "), working set " + Show(Process.WorkingSetMb)
                 + "; machine " + Show(Process.RamAvailableMb) + " RAM and " + Show(Process.CommitAvailableMb)
@@ -40,11 +41,20 @@ namespace ModProfiler.Profiling
         {
             lastSampleTicks = Stopwatch.GetTimestamp();
             if (ProcessMemory.Available)
+            {
                 Process = ProcessMemory.Read();
+                RamAvailableMinMb = ProcessMemory.Lowest(RamAvailableMinMb, Process.RamAvailableMb);
+                CommitAvailableMinMb = ProcessMemory.Lowest(CommitAvailableMinMb, Process.CommitAvailableMb);
+            }
             if (monoHeapUsable)
                 MonoHeapMb = Read(() => Profiler.GetMonoHeapSizeLong(), ref monoHeapUsable);
             if (unityReservedUsable)
                 UnityReservedMb = Read(() => Profiler.GetTotalReservedMemoryLong(), ref unityReservedUsable);
+        }
+        internal static void ResetMinima()
+        {
+            RamAvailableMinMb = double.NaN;
+            CommitAvailableMinMb = double.NaN;
         }
         internal static void Tick()
         {
